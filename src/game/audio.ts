@@ -1,0 +1,819 @@
+import { PowerUpKind } from './types';
+
+/**
+ * Procedural Web Audio synthesizer for Saltbreak.
+ * Routes layered naval cannons, wooden hull impacts, brass bells, foghorns,
+ * and coastal/bayou ambience through a subtle stereo reverb send and soft compressor bus.
+ * Uses cached noise & impulse buffers (zero per-shot buffer allocations).
+ */
+export class SoundEffects {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbSend: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private muted = false;
+  private ambientWaveTimer = 2.6;
+  private ambientCallTimer = 7.5;
+  private lastWaveCrashAt = -10;
+  private lastHitAt = -10;
+  private lastEnemyShotAt = -10;
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.94, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  toggleMute(): boolean {
+    this.setMuted(!this.muted);
+    return this.muted;
+  }
+
+  unlock(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -13;
+        comp.knee.value = 18;
+        comp.ratio.value = 4.5;
+        comp.attack.value = 0.004;
+        comp.release.value = 0.14;
+
+        const master = this.ctx.createGain();
+        master.gain.value = this.muted ? 0 : 0.94;
+
+        // Lightweight coastal early-reflection stereo reverb bus
+        const reverb = this.ctx.createConvolver();
+        reverb.buffer = this.createImpulseBuffer(this.ctx, 0.48, 2.6);
+        const reverbSend = this.ctx.createGain();
+        reverbSend.gain.value = 0.22;
+
+        comp.connect(master);
+        reverbSend.connect(reverb);
+        reverb.connect(master);
+        master.connect(this.ctx.destination);
+
+        this.compressor = comp;
+        this.masterGain = master;
+        this.reverbNode = reverb;
+        this.reverbSend = reverbSend;
+        this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.4);
+      }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  private getOutput(): AudioNode | null {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return null;
+    return this.compressor ?? this.ctx.destination;
+  }
+
+  private connectNode(node: AudioNode, pan = 0, wet = 0.16): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+
+    const clampedPan = Math.max(-0.85, Math.min(0.85, pan));
+    let target: AudioNode = node;
+
+    if (Math.abs(clampedPan) > 0.02 && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clampedPan;
+      node.connect(panner);
+      target = panner;
+    }
+
+    target.connect(out);
+    if (wet > 0 && this.reverbSend && this.reverbNode) {
+      const send = this.ctx.createGain();
+      send.gain.value = Math.min(0.85, wet);
+      target.connect(send);
+      send.connect(this.reverbSend);
+    }
+  }
+
+  private createNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * seconds);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    // Warm pink-ish noise for rich cannon powder, splinters, and rolling surf
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.94 * b0 + white * 0.15;
+      b1 = 0.72 * b1 + white * 0.28;
+      b2 = 0.45 * b2 + white * 0.45;
+      data[i] = Math.max(-1, Math.min(1, white * 0.42 + b0 * 0.92 + b1 * 0.45 + b2 * 0.25));
+    }
+    return buffer;
+  }
+
+  private createImpulseBuffer(ctx: AudioContext, seconds: number, decay: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * seconds);
+    const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / length;
+        const env = Math.pow(1 - t, decay) * (i < 90 ? i / 90 : 1);
+        const white = Math.random() * 2 - 1;
+        // Soft low-passed coastal air reflection
+        lp = lp * 0.62 + white * 0.38;
+        data[i] = lp * env * 0.72;
+      }
+    }
+    return buffer;
+  }
+
+  private pitchJitter(base: number, pct = 0.08): number {
+    return base * (1 + (Math.random() * 2 - 1) * pct);
+  }
+
+  private playTone(
+    type: OscillatorType,
+    startFreq: number,
+    endFreq: number,
+    startTime: number,
+    duration: number,
+    peakGain: number,
+    options?: { attack?: number; pan?: number; wet?: number; filterFreq?: number; filterQ?: number }
+  ): void {
+    if (!this.ctx || !this.getOutput()) return;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(24, startFreq), startTime);
+    if (endFreq !== startFreq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, endFreq), startTime + duration);
+    }
+
+    const gain = this.ctx.createGain();
+    const attack = options?.attack ?? 0.005;
+    gain.gain.setValueAtTime(0.0008, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
+
+    let tail: AudioNode = osc;
+    if (options?.filterFreq) {
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = options.filterFreq;
+      filter.Q.value = options.filterQ ?? 0.8;
+      osc.connect(filter);
+      tail = filter;
+    }
+
+    tail.connect(gain);
+    this.connectNode(gain, options?.pan ?? 0, options?.wet ?? 0.14);
+
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.02);
+  }
+
+  private playNoiseBurst(
+    startTime: number,
+    duration: number,
+    filterType: BiquadFilterType,
+    startFreq: number,
+    endFreq: number,
+    q: number,
+    peakGain: number,
+    attack = 0.008,
+    pan = 0,
+    wet = 0.15
+  ): void {
+    if (!this.getOutput() || !this.ctx || !this.noiseBuffer) return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const maxOffset = Math.max(0, this.noiseBuffer.duration - duration - 0.05);
+    const offset = Math.random() * maxOffset;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(Math.max(40, startFreq), startTime);
+    if (endFreq !== startFreq) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), startTime + duration);
+    }
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0008, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    this.connectNode(gain, pan, wet);
+    src.start(startTime, offset, duration + 0.02);
+  }
+
+  /** Called once per simulation tick for coastal surf + subtle world-specific ambience */
+  tickAmbience(dt: number, isSwamp: boolean, isPlaying: boolean): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+
+    this.ambientWaveTimer -= dt;
+    if (this.ambientWaveTimer <= 0) {
+      const intensity = isPlaying ? 0.34 + Math.random() * 0.22 : 0.24 + Math.random() * 0.14;
+      this.playWaveCrash(intensity, isSwamp, (Math.random() - 0.5) * 0.7);
+      this.ambientWaveTimer = isPlaying ? 5.0 + Math.random() * 3.6 : 6.0 + Math.random() * 4.0;
+    }
+
+    this.ambientCallTimer -= dt;
+    if (this.ambientCallTimer <= 0) {
+      const pan = (Math.random() - 0.5) * 1.1;
+      if (isSwamp) {
+        this.playSwampCroak(pan);
+        this.ambientCallTimer = 6.2 + Math.random() * 5.8;
+      } else {
+        this.playHarborGull(pan);
+        this.ambientCallTimer = 8.5 + Math.random() * 7.5;
+      }
+    }
+  }
+
+  private playHarborGull(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const base = this.pitchJitter(1760, 0.08);
+    // Soft distant coastal gull cry (two gentle falling whistles)
+    this.playTone('sine', base * 0.88, base * 1.18, now, 0.12, 0.014, { attack: 0.03, pan, wet: 0.65 });
+    this.playTone('sine', base * 1.18, base * 0.72, now + 0.11, 0.22, 0.012, { attack: 0.02, pan, wet: 0.65 });
+    if (Math.random() < 0.65) {
+      this.playTone('sine', base * 0.84, base * 1.08, now + 0.36, 0.1, 0.011, { attack: 0.025, pan, wet: 0.65 });
+      this.playTone('sine', base * 1.08, base * 0.68, now + 0.45, 0.2, 0.009, { attack: 0.02, pan, wet: 0.65 });
+    }
+  }
+
+  private playSwampCroak(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const base = this.pitchJitter(98, 0.1);
+    // Low resonant bayou bullfrog ribbit
+    this.playTone('sawtooth', base, base * 0.74, now, 0.14, 0.026, {
+      attack: 0.02,
+      pan,
+      wet: 0.52,
+      filterFreq: 320,
+      filterQ: 2.8,
+    });
+    this.playTone('sawtooth', base * 0.94, base * 0.68, now + 0.19, 0.18, 0.022, {
+      attack: 0.025,
+      pan,
+      wet: 0.52,
+      filterFreq: 280,
+      filterQ: 2.8,
+    });
+  }
+
+  /** Rich rolling surf / breakwater wave crash (adapts tone for Pirate Cove vs Bayou Swamp) */
+  playWaveCrash(intensity = 0.6, isSwamp = false, pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastWaveCrashAt < 1.1) return;
+    this.lastWaveCrashAt = now;
+
+    const clamped = Math.max(0.15, Math.min(1, intensity));
+    const attack = isSwamp ? 0.4 : 0.26;
+    const total = isSwamp ? 1.9 : 1.6;
+
+    // Deep rolling swell body
+    this.playNoiseBurst(
+      now,
+      total,
+      'lowpass',
+      isSwamp ? 170 : 230,
+      isSwamp ? 460 : 650,
+      0.75,
+      0.088 * clamped,
+      attack,
+      pan,
+      0.34
+    );
+
+    // Airy foaming crest hiss peaking just after impact
+    this.playNoiseBurst(
+      now + attack * 0.52,
+      total * 0.8,
+      'bandpass',
+      isSwamp ? 680 : 1580,
+      isSwamp ? 260 : 410,
+      0.9,
+      (isSwamp ? 0.044 : 0.076) * clamped,
+      0.16,
+      pan * 0.7,
+      0.42
+    );
+  }
+
+  /** Crisp ship's brass bell + rushing bow-wake when launching into a run */
+  playStartBell(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [0, 0.16].forEach((offset, idx) => {
+      const f = idx === 0 ? 783.99 : 1046.5;
+      this.playTone('sine', f, f * 0.996, now + offset, 0.55, 0.095, { attack: 0.004, wet: 0.48 });
+      this.playTone('triangle', f * 2.0, f * 1.99, now + offset, 0.28, 0.036, { attack: 0.003, wet: 0.42 });
+    });
+    this.playNoiseBurst(now + 0.06, 0.42, 'bandpass', 420, 1180, 1.1, 0.065, 0.06, 0, 0.28);
+  }
+
+  /** Subtle carved-wood / brass click for UI toggles & world selection */
+  playUiClick(accent = false): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('triangle', accent ? 660 : 520, accent ? 880 : 390, now, 0.065, 0.06, {
+      attack: 0.003,
+      wet: 0.16,
+    });
+    this.playNoiseBurst(now, 0.03, 'bandpass', 1200, 620, 2.0, 0.04, 0.002, 0, 0.08);
+  }
+
+  /** Layered naval cannon blast: sub-punch + breech snap + black-powder crack + brass shimmer */
+  playShot(multi = false, pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    // Layer 1: Low-end sub kick & barrel thump
+    const baseFreq = this.pitchJitter(multi ? 162 : 186, 0.06);
+    this.playTone('sine', baseFreq, multi ? 38 : 46, now, multi ? 0.17 : 0.135, multi ? 0.185 : 0.145, {
+      attack: 0.003,
+      pan,
+      wet: 0.16,
+    });
+    this.playTone('triangle', baseFreq * 1.45, 78, now, 0.07, multi ? 0.075 : 0.055, {
+      attack: 0.002,
+      pan,
+      wet: 0.1,
+    });
+
+    // Layer 2: Crisp gunpowder crack + airy muzzle tail
+    this.playNoiseBurst(
+      now,
+      multi ? 0.14 : 0.1,
+      'bandpass',
+      this.pitchJitter(multi ? 1050 : 1220, 0.1),
+      260,
+      1.1,
+      multi ? 0.135 : 0.095,
+      0.003,
+      pan,
+      0.24
+    );
+
+    // Layer 3: Fiery brass harmonic ring on Triple-Shot cannons
+    if (multi) {
+      const f = this.pitchJitter(523.25, 0.04);
+      this.playTone('sine', f, f * 0.5, now, 0.11, 0.042, { attack: 0.003, pan, wet: 0.28 });
+      this.playTone('triangle', f * 1.5, f * 0.75, now + 0.01, 0.085, 0.025, { attack: 0.004, pan, wet: 0.25 });
+    }
+  }
+
+  /** Rich wood-plank crunch & iron knock on ship hits (throttled to stay crisp) */
+  playHit(heavy = false, pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (!heavy && now - this.lastHitAt < 0.035) return;
+    this.lastHitAt = now;
+
+    // Warm wood hull thud
+    this.playTone('triangle', this.pitchJitter(heavy ? 172 : 265, 0.09), heavy ? 46 : 74, now, heavy ? 0.17 : 0.085, heavy ? 0.15 : 0.075, {
+      attack: 0.003,
+      pan,
+      wet: heavy ? 0.24 : 0.12,
+      filterFreq: heavy ? 620 : 1050,
+    });
+
+    // Wood splinter / iron snap transient
+    this.playNoiseBurst(
+      now,
+      heavy ? 0.14 : 0.06,
+      'bandpass',
+      this.pitchJitter(heavy ? 880 : 1420, 0.14),
+      heavy ? 180 : 420,
+      1.6,
+      heavy ? 0.115 : 0.062,
+      0.003,
+      pan,
+      0.16
+    );
+
+    if (heavy) {
+      // Subtle iron bolt ring
+      this.playTone('sine', this.pitchJitter(410, 0.08), 190, now + 0.008, 0.13, 0.04, {
+        attack: 0.004,
+        pan,
+        wet: 0.26,
+      });
+    }
+  }
+
+  /** Snappy sail wind-crack + rushing bow-wake surge on Dash */
+  playDash(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Brief hull push kick
+    this.playTone('sine', 155, 58, now, 0.11, 0.11, { attack: 0.005, wet: 0.12 });
+    // Crisp bow-wake surge & spray hiss
+    this.playNoiseBurst(now, 0.24, 'bandpass', 380, 1650, 1.25, 0.155, 0.012, 0, 0.24);
+    this.playNoiseBurst(now + 0.045, 0.22, 'highpass', 1200, 480, 0.85, 0.062, 0.02, 0, 0.3);
+  }
+
+  /** Escalating warm marimba/bell chime when collecting golden salvage beacons */
+  playBeacon(combo: number): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.5];
+    const freq = scale[Math.min(scale.length - 1, Math.max(0, combo - 1))];
+
+    this.playTone('sine', freq, freq, now, 0.26, 0.095, { attack: 0.004, wet: 0.34 });
+    this.playTone('triangle', freq * 1.25, freq * 1.25, now + 0.055, 0.28, 0.082, { attack: 0.004, wet: 0.36 });
+    this.playTone('sine', freq * 2.5, freq * 2.5, now + 0.06, 0.18, 0.024, { attack: 0.004, wet: 0.4 });
+  }
+
+  playRepair(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [440, 554.37, 659.25, 880];
+    notes.forEach((n, i) => {
+      this.playTone('sine', n, n, now + i * 0.052, 0.28, 0.078, { attack: 0.005, wet: 0.36 });
+      this.playTone('triangle', n * 2, n * 2, now + i * 0.052 + 0.01, 0.15, 0.022, { attack: 0.005, wet: 0.4 });
+    });
+  }
+
+  /** Crisp wooden crate crack + distinct harmonic power-up chime per upgrade kind */
+  playPowerUp(kind: PowerUpKind = 'multishot'): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    // Layer 1: Woody crate pop/splinter snap
+    this.playNoiseBurst(now, 0.08, 'bandpass', 680, 260, 1.7, 0.11, 0.003, 0, 0.16);
+    this.playTone('triangle', 260, 110, now, 0.06, 0.065, { attack: 0.002 });
+
+    // Layer 2: Tailored shimmer arpeggio matching the crate icon
+    if (kind === 'shield') {
+      const notes = [659.25, 987.77, 1318.51];
+      notes.forEach((f, i) => {
+        this.playTone('sine', f, f, now + 0.02 + i * 0.06, 0.42, 0.092, {
+          attack: 0.006,
+          pan: (i - 1) * 0.22,
+          wet: 0.45,
+        });
+      });
+      this.playTone('triangle', 1975.53, 1975.53, now + 0.14, 0.38, 0.036, { attack: 0.008, wet: 0.5 });
+    } else if (kind === 'speed') {
+      const notes = [587.33, 739.99, 880, 1174.66];
+      notes.forEach((f, i) => {
+        this.playTone('triangle', f, f * 1.01, now + 0.02 + i * 0.044, 0.24, 0.078, {
+          attack: 0.004,
+          pan: (i - 1.5) * 0.18,
+          wet: 0.34,
+        });
+      });
+      this.playNoiseBurst(now + 0.02, 0.32, 'bandpass', 540, 2400, 1.7, 0.092, 0.04, 0, 0.34);
+    } else {
+      // Energetic fiery Triple-Shot brass chime
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((f, i) => {
+        this.playTone(i === notes.length - 1 ? 'triangle' : 'sine', f, f, now + 0.02 + i * 0.05, 0.32, 0.098, {
+          attack: 0.004,
+          pan: (i - 1.5) * 0.16,
+          wet: 0.36,
+        });
+      });
+    }
+  }
+
+  /** Resonant crystalline bell deflection when active Shield blocks damage */
+  playShieldBlock(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', 987.77, 610, now, 0.22, 0.105, { attack: 0.003, pan, wet: 0.42 });
+    this.playTone('triangle', 1480, 920, now, 0.2, 0.052, { attack: 0.003, pan, wet: 0.42 });
+    this.playNoiseBurst(now, 0.09, 'highpass', 2200, 900, 1.1, 0.042, 0.004, pan, 0.3);
+  }
+
+  /** Rising mortar whistle charge with airy tube puff */
+  playTelegraphMortar(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', 330, 680, now, 0.26, 0.048, { attack: 0.025, pan, wet: 0.3 });
+    this.playTone('triangle', 660, 1180, now + 0.04, 0.2, 0.018, { attack: 0.025, pan, wet: 0.3 });
+    this.playNoiseBurst(now, 0.12, 'bandpass', 420, 960, 1.6, 0.032, 0.02, pan, 0.2);
+  }
+
+  /** Menacing creaking prow & warning horn swell before a rammer charges */
+  playTelegraphRammer(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sawtooth', 196, 415, now, 0.32, 0.044, {
+      attack: 0.035,
+      pan,
+      wet: 0.28,
+      filterFreq: 860,
+      filterQ: 1.5,
+    });
+    this.playTone('triangle', 294, 587, now + 0.03, 0.26, 0.026, { attack: 0.04, pan, wet: 0.28 });
+  }
+
+  /** Heavy stone breakwater slam + splash when rammer or boss crashes into the wall */
+  playWallSlam(pan = 0, heavy = false): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', heavy ? 112 : 138, 34, now, heavy ? 0.34 : 0.22, heavy ? 0.21 : 0.15, {
+      attack: 0.004,
+      pan,
+      wet: 0.28,
+    });
+    this.playNoiseBurst(now, heavy ? 0.26 : 0.18, 'lowpass', 760, 160, 0.9, heavy ? 0.14 : 0.1, 0.004, pan, 0.26);
+    this.playNoiseBurst(now + 0.04, 0.28, 'bandpass', 1480, 480, 0.9, heavy ? 0.08 : 0.055, 0.025, pan, 0.35);
+  }
+
+  /** Heavy layered cannonball impact / sinking hull boom with crackling debris & splash cascade */
+  playSplashExplosion(heavy = false, pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dur = heavy ? 0.64 : 0.38;
+
+    // Layer 1: Deep boom sub-drop
+    this.playTone('sine', this.pitchJitter(heavy ? 124 : 150, 0.07), heavy ? 26 : 36, now, dur, heavy ? 0.25 : 0.17, {
+      attack: 0.004,
+      pan,
+      wet: 0.3,
+    });
+    this.playTone('triangle', this.pitchJitter(heavy ? 185 : 220, 0.09), 44, now, dur * 0.65, heavy ? 0.1 : 0.07, {
+      attack: 0.004,
+      pan,
+      wet: 0.24,
+    });
+
+    // Layer 2: Explosive timber/powder roar
+    this.playNoiseBurst(
+      now,
+      heavy ? 0.46 : 0.26,
+      'lowpass',
+      heavy ? 1480 : 1160,
+      175,
+      0.85,
+      heavy ? 0.185 : 0.135,
+      0.005,
+      pan,
+      0.32
+    );
+
+    // Layer 3: Delayed arcing water splash cascade
+    this.playNoiseBurst(
+      now + 0.055,
+      heavy ? 0.58 : 0.34,
+      'bandpass',
+      1680,
+      430,
+      0.85,
+      heavy ? 0.115 : 0.075,
+      0.035,
+      pan,
+      0.38
+    );
+
+    if (heavy) {
+      // Secondary splinter crackle burst
+      this.playNoiseBurst(now + 0.07, 0.18, 'bandpass', 2100, 680, 1.8, 0.07, 0.008, pan, 0.24);
+    }
+  }
+
+  /** Heavy timber impact + hull groan + brief stagger when player takes damage */
+  playPlayerHurt(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sawtooth', 168, 44, now, 0.34, 0.145, {
+      attack: 0.004,
+      wet: 0.22,
+      filterFreq: 540,
+    });
+    this.playTone('sine', 110, 38, now, 0.28, 0.14, { attack: 0.004, wet: 0.18 });
+    this.playNoiseBurst(now, 0.19, 'lowpass', 720, 140, 1.0, 0.13, 0.004, 0, 0.2);
+    this.playTone('sine', 540, 320, now + 0.02, 0.18, 0.035, { attack: 0.01, wet: 0.35 });
+  }
+
+  /** Triumphant nautical brass-and-bell fanfare on wave clear */
+  playWaveClear(wasBoss = false): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const chord = wasBoss
+      ? [261.63, 329.63, 392.0, 523.25, 659.25, 783.99]
+      : [392.0, 493.88, 587.33, 783.99];
+    chord.forEach((f, idx) => {
+      const start = now + idx * (wasBoss ? 0.07 : 0.075);
+      this.playTone('triangle', f, f, start, wasBoss ? 0.68 : 0.48, wasBoss ? 0.092 : 0.082, {
+        attack: 0.01,
+        pan: (idx - (chord.length - 1) / 2) * 0.14,
+        wet: 0.44,
+      });
+      this.playTone('sine', f * 2, f * 2, start + 0.015, wasBoss ? 0.46 : 0.3, 0.028, {
+        attack: 0.012,
+        wet: 0.48,
+      });
+    });
+  }
+
+  /** Thunderous hull smash + iron clang + soaring reward chime */
+  playSmash(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sawtooth', 240, 56, now, 0.2, 0.135, {
+      attack: 0.004,
+      pan,
+      wet: 0.22,
+      filterFreq: 760,
+    });
+    this.playNoiseBurst(now, 0.16, 'bandpass', 1020, 240, 1.25, 0.125, 0.004, pan, 0.24);
+    this.playTone('triangle', 659.25, 1046.5, now, 0.22, 0.092, { attack: 0.006, pan, wet: 0.38 });
+    this.playTone('sine', 1318.51, 1567.98, now + 0.04, 0.22, 0.036, { attack: 0.006, pan, wet: 0.42 });
+  }
+
+  playComboMilestone(combo: number): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const base = combo >= 8 ? 783.99 : combo >= 6 ? 659.25 : 523.25;
+    [base, base * 1.25, base * 1.5, base * 2].forEach((f, idx) => {
+      this.playTone('sine', f, f, now + idx * 0.042, 0.28, 0.072, {
+        attack: 0.004,
+        pan: (idx - 1.5) * 0.16,
+        wet: 0.42,
+      });
+    });
+  }
+
+  /** Visceral crocodile jaw snap: wet chomp + sharp bone click + murky splash */
+  playBite(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sawtooth', 320, 68, now, 0.12, 0.15, {
+      attack: 0.003,
+      wet: 0.2,
+      filterFreq: 940,
+    });
+    this.playTone('triangle', 920, 190, now + 0.015, 0.06, 0.11, { attack: 0.002, wet: 0.16 });
+    this.playNoiseBurst(now, 0.11, 'bandpass', 1100, 320, 1.5, 0.12, 0.003, 0, 0.22);
+    this.playNoiseBurst(now + 0.03, 0.18, 'lowpass', 620, 180, 1.0, 0.085, 0.015, 0, 0.28);
+  }
+
+  /** Massive reverberant brass foghorn / leviathan bellow */
+  playBossHorn(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Slight detuned dual-brass chorus + deep sub-octave rumble
+    const freqs = [73.42, 98.0, 99.1, 146.83];
+    freqs.forEach((freq, idx) => {
+      this.playTone('sawtooth', freq * 1.02, freq * 0.91, now, 0.95, idx === 0 ? 0.075 : 0.052, {
+        attack: 0.09,
+        pan: (idx % 2 === 0 ? -1 : 1) * 0.18,
+        wet: 0.56,
+        filterFreq: idx === 0 ? 190 : 380,
+        filterQ: 1.4,
+      });
+    });
+    this.playNoiseBurst(now + 0.02, 0.78, 'lowpass', 420, 160, 0.9, 0.065, 0.12, 0, 0.45);
+  }
+
+  /** Somber sinking bell toll & low timber creak on defeat */
+  playDefeat(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [261.63, 220.0, 174.61];
+    notes.forEach((f, idx) => {
+      this.playTone('triangle', f, f * 0.97, now + idx * 0.18, 0.56, 0.105, {
+        attack: 0.015,
+        wet: 0.48,
+      });
+      this.playTone('sine', f * 0.5, f * 0.48, now + idx * 0.18, 0.52, 0.06, {
+        attack: 0.02,
+        wet: 0.42,
+      });
+    });
+    this.playNoiseBurst(now + 0.1, 0.9, 'lowpass', 380, 110, 0.8, 0.075, 0.14, 0, 0.4);
+  }
+
+  /** Distinct enemy cannon blast (Cove) or wet venomous spit pop (Bayou Swamp) */
+  playEnemyShot(isSwamp = false, pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastEnemyShotAt < 0.045) return;
+    this.lastEnemyShotAt = now;
+
+    if (isSwamp) {
+      const startFreq = this.pitchJitter(340, 0.09);
+      this.playTone('sine', startFreq, 88, now, 0.14, 0.09, { attack: 0.004, pan, wet: 0.22 });
+      this.playTone('triangle', startFreq * 1.6, 170, now + 0.01, 0.09, 0.032, { attack: 0.004, pan, wet: 0.2 });
+      this.playNoiseBurst(now, 0.1, 'bandpass', this.pitchJitter(1240, 0.1), 360, 1.9, 0.058, 0.005, pan, 0.2);
+    } else {
+      const startFreq = this.pitchJitter(150, 0.08);
+      this.playTone('sine', startFreq, 40, now, 0.16, 0.11, { attack: 0.004, pan, wet: 0.22 });
+      this.playTone('triangle', startFreq * 1.35, 68, now, 0.08, 0.045, { attack: 0.003, pan, wet: 0.16 });
+      this.playNoiseBurst(now, 0.12, 'bandpass', this.pitchJitter(680, 0.1), 175, 1.0, 0.082, 0.004, pan, 0.24);
+    }
+  }
+
+  /** Heavy staggered 3-cannon broadside volley for Bruisers */
+  playBroadside(isSwamp = false, pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [0, 0.048, 0.096].forEach((offset, i) => {
+      const p = Math.max(-0.85, Math.min(0.85, pan + (i - 1) * 0.14));
+      if (isSwamp) {
+        this.playTone('sine', this.pitchJitter(275, 0.07), 62, now + offset, 0.19, 0.105, {
+          attack: 0.004,
+          pan: p,
+          wet: 0.28,
+        });
+        this.playNoiseBurst(now + offset, 0.14, 'bandpass', 980, 260, 1.4, 0.072, 0.005, p, 0.26);
+      } else {
+        this.playTone('sine', this.pitchJitter(128, 0.06), 34, now + offset, 0.22, 0.135, {
+          attack: 0.004,
+          pan: p,
+          wet: 0.3,
+        });
+        this.playNoiseBurst(now + offset, 0.16, 'lowpass', 980, 180, 0.9, 0.105, 0.004, p, 0.3);
+      }
+    });
+  }
+
+  /** Light ascending crystalline spark chime when chaining consecutive eliminations */
+  playComboFlare(combo: number): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51];
+    const freq = notes[Math.min(notes.length - 1, Math.max(0, combo - 2))];
+    this.playTone('sine', freq, freq * 1.18, now, 0.16, 0.056, { attack: 0.004, wet: 0.36 });
+    this.playTone('triangle', freq * 2, freq * 2.1, now + 0.015, 0.12, 0.018, { attack: 0.004, wet: 0.4 });
+  }
+
+  /** Aggressive snap-lunge bow thump + water hiss for raiders and crocodiles */
+  playLunge(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('triangle', 200, 74, now, 0.11, 0.082, { attack: 0.004, pan, wet: 0.18 });
+    this.playNoiseBurst(now, 0.18, 'bandpass', 540, 1650, 1.65, 0.098, 0.009, pan, 0.24);
+  }
+
+  /** Sizzling gunpowder fuse crackle + urgent double warning tick before bomber blast */
+  playFuseTick(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Sizzling spark fuse
+    this.playNoiseBurst(now, 0.36, 'highpass', 2400, 4200, 1.1, 0.05, 0.02, pan, 0.18);
+    // Double brass danger ping
+    [0, 0.16].forEach((offset, idx) => {
+      const f = idx === 0 ? 1046.5 : 1318.51;
+      this.playTone('triangle', f, f * 1.08, now + offset, 0.095, 0.062, {
+        attack: 0.003,
+        pan,
+        wet: 0.28,
+      });
+    });
+  }
+}

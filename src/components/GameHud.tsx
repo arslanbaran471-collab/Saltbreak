@@ -1,0 +1,687 @@
+import type { CSSProperties } from 'react';
+import { getComboArcPoint, getComboTier } from '../game/rules';
+import { ActivePowerUpSnapshot, HudSnapshot, PowerUpKind } from '../game/types';
+
+interface GameHudProps {
+  hud: HudSnapshot;
+  onToggleMute: () => void;
+  onTogglePause: () => void;
+  onRestart: () => void;
+  onTouchDash: () => void;
+}
+
+function HullPip({ full }: { full: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="w-5 h-5 sm:w-6 sm:h-6 lg:w-7 lg:h-7 shrink-0"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 2.5L20 7.2v6.4c0 4.2-3.4 6.7-8 8.2-4.6-1.5-8-4-8-8.2V7.2L12 2.5z"
+        fill={full ? '#E65345' : 'rgba(11, 45, 58, 0.58)'}
+        stroke="#162932"
+        strokeWidth="2.2"
+        strokeLinejoin="round"
+      />
+      {full ? (
+        <>
+          <path
+            d="M12 4.8L17.4 8v4.8c0 2.9-2.2 4.7-5.4 5.9V4.8z"
+            fill="#F4786A"
+            opacity="0.45"
+          />
+          <path
+            d="M7.6 8.2l4.4-2.5 4.4 2.5"
+            fill="none"
+            stroke="#FFF1EE"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </>
+      ) : (
+        <path
+          d="M9 10l6 6M15 10l-6 6"
+          stroke="rgba(220, 240, 240, 0.25)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+}
+
+function PowerUpIcon({ kind }: { kind: PowerUpKind }) {
+  if (kind === 'multishot') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true">
+        <circle cx="12" cy="6.5" r="3.2" />
+        <circle cx="6.8" cy="16.2" r="3.2" />
+        <circle cx="17.2" cy="16.2" r="3.2" />
+      </svg>
+    );
+  }
+  if (kind === 'shield') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true">
+        <path d="M12 2.5L20 6.5v5.8c0 4.5-3.4 7.5-8 9.2-4.6-1.7-8-4.7-8-9.2V6.5L12 2.5z" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-none stroke-current shrink-0" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 6l6 6-6 6" />
+      <path d="M13 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+function PowerUpStrip({
+  items,
+  centered = false,
+}: {
+  items: ActivePowerUpSnapshot[];
+  centered?: boolean;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div
+      className={`mt-1.5 flex flex-wrap gap-1.5 ${centered ? 'justify-center' : 'justify-start'}`}
+      data-testid="active-powerups"
+    >
+      {items.map((item) => {
+        const pct = Math.max(0, Math.min(1, item.remaining / Math.max(0.1, item.duration)));
+        const meta =
+          item.kind === 'multishot'
+            ? { label: '3x Shot', bar: '#FB923C', text: 'text-[#FED7AA]', icon: 'text-[#FB923C]' }
+            : item.kind === 'shield'
+              ? { label: 'Shield', bar: '#38BDF8', text: 'text-[#E0F2FE]', icon: 'text-[#38BDF8]' }
+              : { label: 'Speed', bar: '#2DD4BF', text: 'text-[#CCFBF1]', icon: 'text-[#2DD4BF]' };
+        return (
+          <div
+            key={item.kind}
+            className="min-w-[82px] px-2 py-1 rounded-md bg-[#0B2A35]/90 border border-[#162932] shadow-[0_2px_0_#162932]"
+            aria-label={`${meta.label} ${Math.ceil(item.remaining)} seconds left`}
+          >
+            <div className={`flex items-center justify-between gap-1.5 text-[10px] font-bold tracking-wide ${meta.text} tabular-nums`}>
+              <span className="inline-flex items-center gap-1">
+                <span className={meta.icon}>
+                  <PowerUpIcon kind={item.kind} />
+                </span>
+                <span>{meta.label}</span>
+              </span>
+              <span>{Math.ceil(item.remaining)}s</span>
+            </div>
+            <div className="mt-0.5 w-full h-1 rounded-full bg-[#061820] overflow-hidden">
+              <div
+                className="h-full origin-left transition-transform duration-75"
+                style={{ transform: `scaleX(${pct})`, backgroundColor: meta.bar }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function UtilityButtons({
+  muted,
+  onToggleMute,
+  onRestart,
+  onTogglePause,
+}: {
+  muted: boolean;
+  onToggleMute: () => void;
+  onRestart: () => void;
+  onTogglePause: () => void;
+}) {
+  return (
+    <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+        title={muted ? 'Unmute (M)' : 'Mute (M)'}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onToggleMute();
+        }}
+        className="w-9 h-9 flex items-center justify-center rounded-md bg-[#0E3F50]/90 hover:bg-[#15576D] text-[#F6FBF9] border-2 border-[#162932] shadow-[0_2px_0_#162932] transition-colors cursor-pointer"
+      >
+        {muted ? (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M11 5L6 9H2v6h4l5 4V5z" />
+            <path d="M23 9l-6 6M17 9l6 6" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M11 5L6 9H2v6h4l5 4V5z" />
+            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+            <path d="M19 5a9.5 9.5 0 0 1 0 14" />
+          </svg>
+        )}
+      </button>
+
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Restart game"
+        title="Restart (R)"
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onRestart();
+        }}
+        className="w-9 h-9 flex items-center justify-center rounded-md bg-[#0E3F50]/90 hover:bg-[#15576D] text-[#F6FBF9] border-2 border-[#162932] shadow-[0_2px_0_#162932] transition-colors cursor-pointer"
+      >
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+          <path d="M3 3v5h5" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Pause game"
+        title="Pause (P / Esc)"
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onTogglePause();
+        }}
+        className="w-9 h-9 flex items-center justify-center rounded-md bg-[#0E3F50]/90 hover:bg-[#15576D] text-[#F6FBF9] border-2 border-[#162932] shadow-[0_2px_0_#162932] transition-colors cursor-pointer"
+      >
+        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+          <rect x="6" y="4" width="4.5" height="16" rx="1" />
+          <rect x="13.5" y="4" width="4.5" height="16" rx="1" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+function ScoreCluster({ hud }: { hud: HudSnapshot }) {
+  const accent = hud.worldId === 'swamp' ? '#A3E635' : '#F0B446';
+  return (
+    <div className="flex items-center gap-2.5 sm:gap-3 px-3 sm:px-4 py-1 sm:py-1.5 rounded-lg bg-[#082430]/82 border-2 border-[#162932] shadow-[0_2px_0_#162932,inset_0_1px_0_rgba(255,248,220,0.14)] leading-none">
+      <div
+        key={hud.score}
+        className={`font-display text-2xl sm:text-[26px] lg:text-[28px] font-extrabold text-[#FFF9EC] hud-text-shadow tabular-nums tracking-tight ${
+          hud.score > 0 ? 'animate-score-pop' : ''
+        }`}
+        data-testid="hud-score"
+        aria-label={`Score ${hud.score}`}
+      >
+        {hud.score.toLocaleString()}
+      </div>
+      <span
+        className="w-px h-6 sm:h-7 opacity-45 shrink-0"
+        style={{ backgroundColor: accent }}
+        aria-hidden="true"
+      />
+      <div className="flex flex-col items-start text-left gap-0.5 tabular-nums">
+        <span
+          className="text-[9px] sm:text-[10px] font-extrabold tracking-[0.12em] uppercase"
+          style={{ color: accent }}
+          data-testid="hud-world"
+        >
+          {hud.worldName}
+        </span>
+        <span
+          className="text-[11px] sm:text-xs font-extrabold tracking-wide uppercase text-[#F6FBF9]"
+          data-testid="hud-wave"
+        >
+          Wave {hud.wave}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function BossBar({ hud }: { hud: HudSnapshot }) {
+  if (!hud.bossName || hud.bossMaxHp <= 0) return null;
+  const pct = Math.max(0, Math.min(1, hud.bossHp / hud.bossMaxHp));
+  return (
+    <div
+      className="w-[min(19rem,56vw)] sm:w-72 lg:w-80 px-2.5 py-1 rounded-lg bg-[#14100C]/88 border-2 border-[#162932] shadow-[0_2px_0_#162932]"
+      role="meter"
+      data-testid="boss-health-bar"
+      aria-label={`${hud.bossName} health ${hud.bossHp} of ${hud.bossMaxHp}`}
+      aria-valuemin={0}
+      aria-valuemax={hud.bossMaxHp}
+      aria-valuenow={hud.bossHp}
+    >
+      <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase text-[#FEF3C7] mb-0.5 tabular-nums">
+        <span className="truncate">{hud.bossName}</span>
+        <span>
+          {hud.bossHp}/{hud.bossMaxHp}
+        </span>
+      </div>
+      <div className="w-full h-2 sm:h-2.5 rounded-full bg-[#2B1F16] overflow-hidden">
+        <div
+          className="h-full origin-left transition-transform duration-100"
+          style={{
+            transform: `scaleX(${pct})`,
+            backgroundColor: hud.worldId === 'swamp' ? '#84CC16' : '#E65345',
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+const FLARE_VECTORS = [
+  { dx: -22, dy: -16 },
+  { dx: 0, dy: -24 },
+  { dx: 22, dy: -16 },
+  { dx: -26, dy: -2 },
+  { dx: 26, dy: -2 },
+  { dx: -16, dy: -24 },
+  { dx: 16, dy: -24 },
+  { dx: -10, dy: 12 },
+  { dx: 10, dy: 12 },
+  { dx: 0, dy: -30 },
+];
+
+function ComboMeterArc({
+  combo,
+  progress,
+  burstSeq,
+}: {
+  combo: number;
+  progress: number;
+  burstSeq: number;
+}) {
+  const tier = getComboTier(combo);
+  const cx = 68;
+  const cy = 62;
+  const r = 46;
+  const clamped = Math.max(0, Math.min(1, progress));
+  const start = getComboArcPoint(cx, cy, r, 0);
+  const end = getComboArcPoint(cx, cy, r, 1);
+  const tip = getComboArcPoint(cx, cy, r, clamped);
+  const arcD = `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 0 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
+  const activeD =
+    clamped > 0.005
+      ? `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 0 1 ${tip.x.toFixed(2)} ${tip.y.toFixed(2)}`
+      : '';
+  const gradId = `combo-arc-grad-${tier.tier}`;
+
+  return (
+    <div
+      key={`arc-pop-${burstSeq}`}
+      className="relative w-[112px] h-[64px] sm:w-[136px] sm:h-[74px] pointer-events-none select-none animate-combo-arc-pop"
+      data-testid="combo-meter-arc"
+      data-combo={combo}
+      role="meter"
+      aria-label={`${combo}x combo meter`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(clamped * 100)}
+    >
+      <svg viewBox="0 0 136 74" className="w-full h-full overflow-visible" aria-hidden="true">
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor={tier.color} />
+            <stop offset="100%" stopColor={tier.endColor} />
+          </linearGradient>
+        </defs>
+
+        {/* Soft recessed harbor-slate backing plate beneath arch */}
+        <path
+          d={`M ${(cx - r + 1).toFixed(1)} ${cy} A ${r - 1} ${r - 1} 0 0 1 ${(cx + r - 1).toFixed(1)} ${cy} L ${(cx + r - 1).toFixed(1)} ${cy + 6} Q ${cx} ${cy + 9} ${(cx - r + 1).toFixed(1)} ${cy + 6} Z`}
+          fill="rgba(7, 32, 42, 0.86)"
+          stroke="#162932"
+          strokeWidth="2"
+        />
+
+        {/* Sculpted outer navy rim */}
+        <path
+          d={arcD}
+          fill="none"
+          stroke="#162932"
+          strokeWidth="12.5"
+          strokeLinecap="round"
+        />
+        {/* Recessed compass track */}
+        <path
+          d={arcD}
+          fill="none"
+          stroke="rgba(16, 52, 66, 0.95)"
+          strokeWidth="8"
+          strokeLinecap="round"
+        />
+
+        {/* Fine brass inner hairline gauge ring */}
+        <path
+          d={`M ${getComboArcPoint(cx, cy, r - 9, 0).x.toFixed(1)} ${getComboArcPoint(cx, cy, r - 9, 0).y.toFixed(1)} A ${r - 9} ${r - 9} 0 0 1 ${getComboArcPoint(cx, cy, r - 9, 1).x.toFixed(1)} ${getComboArcPoint(cx, cy, r - 9, 1).y.toFixed(1)}`}
+          fill="none"
+          stroke="rgba(240, 180, 70, 0.35)"
+          strokeWidth="1.2"
+          strokeDasharray="3 4"
+        />
+
+        {/* Segment tick marks along arch */}
+        {[0.14, 0.28, 0.42, 0.57, 0.71, 0.85].map((t) => {
+          const p = getComboArcPoint(cx, cy, r, t);
+          return (
+            <circle
+              key={t}
+              cx={p.x}
+              cy={p.y}
+              r={1.15}
+              fill="rgba(246, 251, 249, 0.42)"
+            />
+          );
+        })}
+
+        {/* Layered glowing active combo arc (zero blur filter for crisp 60fps rendering) */}
+        {activeD && (
+          <>
+            <path
+              d={activeD}
+              fill="none"
+              stroke={tier.color}
+              strokeWidth="14"
+              strokeLinecap="round"
+              opacity="0.18"
+            />
+            <path
+              d={activeD}
+              fill="none"
+              stroke={tier.endColor}
+              strokeWidth="9.6"
+              strokeLinecap="round"
+              opacity="0.32"
+            />
+            <path
+              d={activeD}
+              fill="none"
+              stroke={`url(#${gradId})`}
+              strokeWidth="6.2"
+              strokeLinecap="round"
+            />
+          </>
+        )}
+
+        {/* Pulsing 4-point glowing flare star riding the leading arc tip */}
+        {clamped > 0.02 && (
+          <g transform={`translate(${tip.x.toFixed(2)}, ${tip.y.toFixed(2)})`}>
+            <circle r="9.5" fill={tier.color} opacity="0.28" className="animate-combo-tip" />
+            <circle r="5.5" fill={tier.endColor} opacity="0.65" className="animate-combo-tip" />
+            <path
+              d="M 0 -6 L 1.8 -1.8 L 6 0 L 1.8 1.8 L 0 6 L -1.8 1.8 L -6 0 L -1.8 -1.8 Z"
+              fill="#FFFFFF"
+              className="animate-combo-tip"
+            />
+          </g>
+        )}
+
+        {/* Radiating particle flares bursting outward on each chained elimination */}
+        <g
+          key={`flares-${burstSeq}`}
+          transform={`translate(${tip.x.toFixed(2)}, ${tip.y.toFixed(2)})`}
+        >
+          {FLARE_VECTORS.slice(0, tier.flareCount).map((vec, idx) => (
+            <circle
+              key={idx}
+              cx="0"
+              cy="0"
+              r={idx % 2 === 0 ? 3.2 : 2.2}
+              fill={idx % 2 === 0 ? '#FFFFFF' : tier.endColor}
+              className="animate-combo-flare"
+              style={
+                {
+                  '--fx': `${vec.dx}px`,
+                  '--fy': `${vec.dy}px`,
+                  animationDelay: `${idx * 16}ms`,
+                } as CSSProperties
+              }
+            />
+          ))}
+        </g>
+
+        {/* Bold multiplier readout nestled inside the compass arch */}
+        <text
+          x={cx}
+          y="46"
+          textAnchor="middle"
+          className="font-display font-extrabold tabular-nums"
+          style={{
+            fontSize: '23px',
+            fill: tier.endColor,
+            stroke: '#162932',
+            strokeWidth: '4px',
+            paintOrder: 'stroke fill',
+          }}
+        >
+          {combo}x
+        </text>
+        <text
+          x={cx}
+          y="59"
+          textAnchor="middle"
+          style={{
+            fontSize: '8.5px',
+            fontWeight: 800,
+            letterSpacing: '0.16em',
+            fill: '#F6FBF9',
+            stroke: '#162932',
+            strokeWidth: '2.4px',
+            paintOrder: 'stroke fill',
+          }}
+        >
+          {tier.label}
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+export function GameHud({
+  hud,
+  onToggleMute,
+  onTogglePause,
+  onRestart,
+  onTouchDash,
+}: GameHudProps) {
+  const isCritical = hud.hp <= 1;
+  const dashReady = hud.dashReadyRatio >= 0.99;
+
+  return (
+    <div
+      className="fixed inset-0 z-10 pointer-events-none"
+      style={{
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+      }}
+    >
+      <div className="relative w-full h-full flex flex-col justify-between">
+        {/* Subtle critical low-hull peripheral vignette */}
+        {isCritical && (
+          <div
+            className="fixed inset-0 pointer-events-none"
+            style={{
+              boxShadow: 'inset 0 0 96px rgba(220, 62, 50, 0.42)',
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Damage hit edge flash */}
+        {hud.damageFlash > 0.02 && (
+          <div
+            className="fixed inset-0 pointer-events-none"
+            style={{
+              backgroundColor: `rgba(230, 83, 69, ${hud.damageFlash * 0.24})`,
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Ultra-slim Top HUD Ribbon (strictly above arena water on desktop/landscape) */}
+        <div className="px-3 sm:px-6 lg:px-10 pt-2 sm:pt-2.5">
+          {/* Mobile portrait compact top */}
+          <div className="flex flex-col gap-1.5 sm:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col gap-1 min-w-0">
+                <div
+                  className="flex items-center gap-0.5"
+                  role="meter"
+                  aria-label={`Hull ${hud.hp} of ${hud.maxHp}`}
+                  aria-valuemin={0}
+                  aria-valuemax={hud.maxHp}
+                  aria-valuenow={hud.hp}
+                >
+                  {Array.from({ length: hud.maxHp }).map((_, i) => (
+                    <HullPip key={i} full={i < hud.hp} />
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5 pl-0.5">
+                  <span className="text-[9px] font-bold tracking-wider uppercase text-[#D8F3F0]/90 hud-text-shadow">
+                    Dash
+                  </span>
+                  <div className="w-16 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
+                    <div
+                      className="h-full transition-transform duration-75 origin-left rounded-full"
+                      style={{
+                        transform: `scaleX(${hud.dashReadyRatio})`,
+                        backgroundColor: dashReady ? '#F0B446' : '#7DD3CE',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <UtilityButtons
+                muted={hud.muted}
+                onToggleMute={onToggleMute}
+                onRestart={onRestart}
+                onTogglePause={onTogglePause}
+              />
+            </div>
+
+            <div className="flex justify-center">
+              <ScoreCluster hud={hud} />
+            </div>
+            <PowerUpStrip items={hud.activePowerUps} centered />
+          </div>
+
+          {/* Tablet & Desktop single slim top row (rock-solid centered Score crest) */}
+          <div className="hidden sm:grid sm:grid-cols-[1fr_auto_1fr] items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0 justify-start">
+              <div className="flex flex-col gap-1 shrink-0">
+                <div
+                  className="flex items-center gap-0.5"
+                  role="meter"
+                  aria-label={`Hull ${hud.hp} of ${hud.maxHp}`}
+                  aria-valuemin={0}
+                  aria-valuemax={hud.maxHp}
+                  aria-valuenow={hud.hp}
+                >
+                  {Array.from({ length: hud.maxHp }).map((_, i) => (
+                    <HullPip key={i} full={i < hud.hp} />
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5 pl-0.5">
+                  <span className="text-[9px] font-bold tracking-wider uppercase text-[#D8F3F0]/90 hud-text-shadow">
+                    Dash
+                  </span>
+                  <div className="w-16 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
+                    <div
+                      className="h-full transition-transform duration-75 origin-left rounded-full"
+                      style={{
+                        transform: `scaleX(${hud.dashReadyRatio})`,
+                        backgroundColor: dashReady ? '#F0B446' : '#7DD3CE',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <PowerUpStrip items={hud.activePowerUps} />
+            </div>
+
+            <div className="flex justify-center">
+              <ScoreCluster hud={hud} />
+            </div>
+
+            <div className="flex justify-end">
+              <UtilityButtons
+                muted={hud.muted}
+                onToggleMute={onToggleMute}
+                onRestart={onRestart}
+                onTogglePause={onTogglePause}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Transient Wave Announcement */}
+        {hud.waveBanner && (
+          <div className="mt-8 sm:mt-4 mb-auto flex justify-center px-4 text-center pointer-events-none">
+            <div className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold text-[#FDE68A] hud-text-shadow tracking-tight">
+              {hud.waveBanner}
+            </div>
+          </div>
+        )}
+
+        {/* Bottom Perimeter: Combo Meter Arc (left) + Boss Bar (center) + Touch Dash (right) */}
+        <div className="flex items-end justify-between px-3 sm:px-6 lg:px-10 pb-2 sm:pb-2.5 gap-3">
+          <div className="flex items-end gap-2.5 min-w-0">
+            <div className="flex flex-col items-start gap-1">
+              {hud.combo > 1 && (
+                <ComboMeterArc
+                  combo={hud.combo}
+                  progress={hud.comboProgress}
+                  burstSeq={hud.comboBurstSeq}
+                />
+              )}
+              <div className="text-[11px] sm:text-xs font-extrabold tracking-wider uppercase text-[#EDF9F8]/95 hud-text-shadow tabular-nums">
+                {hud.enemiesRemaining > 0
+                  ? `${hud.enemiesRemaining} Left`
+                  : hud.worldId === 'swamp'
+                    ? 'Bayou Clear'
+                    : 'Cove Clear'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex-1 flex justify-center pb-0.5">
+            <BossBar hud={hud} />
+          </div>
+
+          {/* Dedicated Touch Dash Button for Phones & Tablets */}
+          {hud.phase === 'playing' && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="touch-dash-btn"
+              aria-label="Dash"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onTouchDash();
+              }}
+              className={`hidden max-lg:flex [@media(pointer:coarse)]:flex pointer-events-auto relative w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-[3px] border-[#162932] shadow-[0_4px_0_#162932] flex-col items-center justify-center font-extrabold text-[11px] sm:text-xs tracking-wider uppercase transition-transform active:translate-y-0.5 select-none overflow-hidden cursor-pointer shrink-0 ${
+                dashReady
+                  ? 'bg-[#F0B446] text-[#14252E]'
+                  : 'bg-[#0E3F50]/85 text-[#D8F3F0]/80'
+              }`}
+            >
+              {!dashReady && (
+                <div
+                  className="absolute inset-x-0 bottom-0 bg-[#7DD3CE]/35 transition-all duration-75"
+                  style={{ height: `${Math.round(hud.dashReadyRatio * 100)}%` }}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="relative z-10">Dash</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Saltbreak",
+  "description": "Sunlit harbor arcade action game where you pilot a rescue skiff, dash through sea hazards, collect salvage beacons, and survive escalating waves.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
