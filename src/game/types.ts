@@ -1,4 +1,6 @@
-export type WorldId = 'cove' | 'swamp';
+import { BlessingDef, BlessingRanks } from './upgrades';
+
+export type WorldId = 'cove' | 'swamp' | 'arctic';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -9,8 +11,13 @@ export type EnemyKind =
   | 'bruiser'
   | 'mortar'
   | 'rammer'
+  | 'viper'
+  | 'corsair'
+  | 'shaman'
+  | 'cryo'
   | 'boss_galleon'
-  | 'boss_croc';
+  | 'boss_croc'
+  | 'boss_frost';
 
 export interface Vec2 {
   x: number;
@@ -44,6 +51,7 @@ export interface Player {
   multiShotTimer: number;
   shieldTimer: number;
   speedTimer: number;
+  slowTimer: number;
 }
 
 export type EnemyState = 'active' | 'telegraph' | 'attack' | 'recover' | 'dying';
@@ -84,6 +92,7 @@ export interface Enemy {
   scoreValue: number;
   jawOpen: number;
   bossPattern: number;
+  isMiniBoss?: boolean;
 }
 
 export interface Projectile {
@@ -98,6 +107,10 @@ export interface Projectile {
   maxLife: number;
   fromPlayer: boolean;
   isSwamp?: boolean;
+  isArctic?: boolean;
+  isCrit?: boolean;
+  isBroadside?: boolean;
+  grazed?: boolean;
 }
 
 export interface HazardZone {
@@ -174,12 +187,17 @@ export interface WaveConfig {
   wave: number;
   worldId: WorldId;
   isBossWave: boolean;
+  isMiniBossWave?: boolean;
+  miniBossKind?: EnemyKind | null;
+  miniBossName?: string | null;
   drifters: number;
   gunners: number;
   bombers: number;
   bruisers: number;
   mortars: number;
   rammers: number;
+  vipers: number;
+  specials: number;
   bossKind: EnemyKind | null;
   speedMult: number;
   spawnInterval: number;
@@ -204,21 +222,36 @@ export interface HudSnapshot {
   hp: number;
   maxHp: number;
   combo: number;
+  maxCombo: number;
   comboProgress: number; // 0..1
   comboBurstSeq: number; // increments each time combo chains up
   dashReadyRatio: number; // 0..1
+  broadsideCharge: number; // 0..100
+  broadsideReady: boolean;
+  perfectDodges: number;
+  draftChoices: BlessingDef[];
+  blessingRanks: BlessingRanks;
+  totalBlessings: number;
   enemiesRemaining: number;
   waveBanner: string | null;
   bossName: string | null;
   bossHp: number;
   bossMaxHp: number;
   activePowerUps: ActivePowerUpSnapshot[];
+  slowedRatio: number; // 0..1 when bitten by viper/frost serpent
   muted: boolean;
+  sfxVolume: number; // 0..1
+  musicVolume: number; // 0..1
+  screenShakeEnabled: boolean;
+  screenShakeIntensity: number; // 0..1
   runTimeSec: number;
   enemiesDefeated: number;
   beaconsCollected: number;
   isNewBest: boolean;
   damageFlash: number; // 0..1
+  canReviveWithAd: boolean;
+  reviveUsedThisRun: boolean;
+  adBusy: boolean;
 }
 
 export interface ArenaBounds {

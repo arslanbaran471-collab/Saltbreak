@@ -1,27 +1,62 @@
-import { PowerUpKind } from './types';
+import { PowerUpKind, WorldId } from './types';
+
+/** Pure helper: safely bounds any volume input to [0, 1]. */
+export function clampVolume(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
 
 /**
  * Procedural Web Audio synthesizer for Saltbreak.
- * Routes layered naval cannons, wooden hull impacts, brass bells, foghorns,
- * and coastal/bayou ambience through a subtle stereo reverb send and soft compressor bus.
+ * Separates Sound Effects (`sfxBus`) and Background Music / Ambience (`musicBus`)
+ * so players can adjust each channel independently in the pause menu.
  * Uses cached noise & impulse buffers (zero per-shot buffer allocations).
  */
 export class SoundEffects {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbSend: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private sfxVolume = 0.85;
+  private musicVolume = 0.65;
   private ambientWaveTimer = 2.6;
   private ambientCallTimer = 7.5;
+  private musicStepTimer = 0.25;
+  private musicStep = 0;
   private lastWaveCrashAt = -10;
   private lastHitAt = -10;
   private lastEnemyShotAt = -10;
+  private lastPreviewAt = -10;
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  getSfxVolume(): number {
+    return this.sfxVolume;
+  }
+
+  getMusicVolume(): number {
+    return this.musicVolume;
+  }
+
+  setSfxVolume(volume: number): void {
+    this.sfxVolume = clampVolume(volume);
+    if (this.sfxBus && this.ctx) {
+      this.sfxBus.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  setMusicVolume(volume: number): void {
+    this.musicVolume = clampVolume(volume);
+    if (this.musicBus && this.ctx) {
+      this.musicBus.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.03);
+    }
   }
 
   setMuted(muted: boolean): void {
@@ -55,19 +90,30 @@ export class SoundEffects {
         const master = this.ctx.createGain();
         master.gain.value = this.muted ? 0 : 0.94;
 
-        // Lightweight coastal early-reflection stereo reverb bus
+        // Isolated SFX and Music buses feeding the master compressor
+        const sfxBus = this.ctx.createGain();
+        sfxBus.gain.value = this.sfxVolume;
+
+        const musicBus = this.ctx.createGain();
+        musicBus.gain.value = this.musicVolume;
+
+        // Lightweight coastal early-reflection stereo reverb bus for SFX
         const reverb = this.ctx.createConvolver();
         reverb.buffer = this.createImpulseBuffer(this.ctx, 0.48, 2.6);
         const reverbSend = this.ctx.createGain();
         reverbSend.gain.value = 0.22;
 
-        comp.connect(master);
+        sfxBus.connect(comp);
         reverbSend.connect(reverb);
-        reverb.connect(master);
+        reverb.connect(sfxBus);
+        musicBus.connect(comp);
+        comp.connect(master);
         master.connect(this.ctx.destination);
 
         this.compressor = comp;
         this.masterGain = master;
+        this.sfxBus = sfxBus;
+        this.musicBus = musicBus;
         this.reverbNode = reverb;
         this.reverbSend = reverbSend;
         this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.4);
@@ -80,11 +126,18 @@ export class SoundEffects {
 
   private getOutput(): AudioNode | null {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return null;
-    return this.compressor ?? this.ctx.destination;
+    return this.sfxBus ?? this.compressor ?? this.ctx.destination;
   }
 
-  private connectNode(node: AudioNode, pan = 0, wet = 0.16): void {
-    const out = this.getOutput();
+  private getMusicOutput(): AudioNode | null {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running' || this.musicVolume <= 0.001) {
+      return null;
+    }
+    return this.musicBus ?? this.compressor ?? this.ctx.destination;
+  }
+
+  private connectNode(node: AudioNode, pan = 0, wet = 0.16, channel: 'sfx' | 'music' = 'sfx'): void {
+    const out = channel === 'music' ? this.getMusicOutput() : this.getOutput();
     if (!out || !this.ctx) return;
 
     const clampedPan = Math.max(-0.85, Math.min(0.85, pan));
@@ -98,7 +151,7 @@ export class SoundEffects {
     }
 
     target.connect(out);
-    if (wet > 0 && this.reverbSend && this.reverbNode) {
+    if (channel === 'sfx' && wet > 0 && this.reverbSend && this.reverbNode) {
       const send = this.ctx.createGain();
       send.gain.value = Math.min(0.85, wet);
       target.connect(send);
@@ -153,9 +206,18 @@ export class SoundEffects {
     startTime: number,
     duration: number,
     peakGain: number,
-    options?: { attack?: number; pan?: number; wet?: number; filterFreq?: number; filterQ?: number }
+    options?: {
+      attack?: number;
+      pan?: number;
+      wet?: number;
+      filterFreq?: number;
+      filterQ?: number;
+      channel?: 'sfx' | 'music';
+    }
   ): void {
-    if (!this.ctx || !this.getOutput()) return;
+    const channel = options?.channel ?? 'sfx';
+    const out = channel === 'music' ? this.getMusicOutput() : this.getOutput();
+    if (!this.ctx || !out) return;
     const osc = this.ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(Math.max(24, startFreq), startTime);
@@ -180,7 +242,7 @@ export class SoundEffects {
     }
 
     tail.connect(gain);
-    this.connectNode(gain, options?.pan ?? 0, options?.wet ?? 0.14);
+    this.connectNode(gain, options?.pan ?? 0, options?.wet ?? 0.14, channel);
 
     osc.start(startTime);
     osc.stop(startTime + duration + 0.02);
@@ -196,9 +258,11 @@ export class SoundEffects {
     peakGain: number,
     attack = 0.008,
     pan = 0,
-    wet = 0.15
+    wet = 0.15,
+    channel: 'sfx' | 'music' = 'sfx'
   ): void {
-    if (!this.getOutput() || !this.ctx || !this.noiseBuffer) return;
+    const out = channel === 'music' ? this.getMusicOutput() : this.getOutput();
+    if (!out || !this.ctx || !this.noiseBuffer) return;
 
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -220,19 +284,41 @@ export class SoundEffects {
 
     src.connect(filter);
     filter.connect(gain);
-    this.connectNode(gain, pan, wet);
+    this.connectNode(gain, pan, wet, channel);
     src.start(startTime, offset, duration + 0.02);
   }
 
-  /** Called once per simulation tick for coastal surf + subtle world-specific ambience */
-  tickAmbience(dt: number, isSwamp: boolean, isPlaying: boolean): void {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+  /** Subtle crisp preview ping when adjusting the SFX volume slider in the pause menu */
+  playSfxPreview(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx || this.sfxVolume <= 0.001) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastPreviewAt < 0.09) return;
+    this.lastPreviewAt = now;
+    this.playTone('triangle', 660, 880, now, 0.09, 0.08, { attack: 0.004, wet: 0.22 });
+  }
+
+  /** Called once per tick for world-themed background music + ambient surf/calls (musicBus) */
+  tickAmbience(dt: number, worldOrSwamp: WorldId | boolean, isPlaying: boolean): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running' || this.musicVolume <= 0.001) return;
+
+    const worldId: WorldId =
+      typeof worldOrSwamp === 'boolean' ? (worldOrSwamp ? 'swamp' : 'cove') : worldOrSwamp;
+    const isSwamp = worldId === 'swamp';
+    const isArctic = worldId === 'arctic';
+
+    // Procedural background music pulse (runs gently in title, play, and pause so sliders give live feedback)
+    this.musicStepTimer -= dt;
+    if (this.musicStepTimer <= 0) {
+      this.playMusicBeat(worldId, isPlaying);
+      this.musicStepTimer = isArctic ? 0.52 : isSwamp ? 0.48 : 0.42;
+    }
 
     this.ambientWaveTimer -= dt;
     if (this.ambientWaveTimer <= 0) {
-      const intensity = isPlaying ? 0.34 + Math.random() * 0.22 : 0.24 + Math.random() * 0.14;
-      this.playWaveCrash(intensity, isSwamp, (Math.random() - 0.5) * 0.7);
-      this.ambientWaveTimer = isPlaying ? 5.0 + Math.random() * 3.6 : 6.0 + Math.random() * 4.0;
+      const intensity = isPlaying ? 0.28 + Math.random() * 0.16 : 0.2 + Math.random() * 0.1;
+      this.playWaveCrash(intensity, isSwamp, (Math.random() - 0.5) * 0.7, 'music');
+      this.ambientWaveTimer = isPlaying ? 5.6 + Math.random() * 3.6 : 6.6 + Math.random() * 4.0;
     }
 
     this.ambientCallTimer -= dt;
@@ -240,53 +326,182 @@ export class SoundEffects {
       const pan = (Math.random() - 0.5) * 1.1;
       if (isSwamp) {
         this.playSwampCroak(pan);
-        this.ambientCallTimer = 6.2 + Math.random() * 5.8;
-      } else {
+        this.ambientCallTimer = 7.0 + Math.random() * 5.8;
+      } else if (!isArctic) {
         this.playHarborGull(pan);
-        this.ambientCallTimer = 8.5 + Math.random() * 7.5;
+        this.ambientCallTimer = 9.0 + Math.random() * 7.5;
+      } else {
+        this.playArcticWind(pan);
+        this.ambientCallTimer = 6.8 + Math.random() * 4.5;
       }
     }
   }
 
+  /** Multi-layered procedural nautical / bayou / polar soundtrack routed to musicBus */
+  private playMusicBeat(worldId: WorldId, isPlaying: boolean): void {
+    const out = this.getMusicOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const step = this.musicStep % 16;
+    this.musicStep = (this.musicStep + 1) % 16;
+    const level = isPlaying ? 1.0 : 0.72;
+
+    if (worldId === 'cove') {
+      // Sunlit D-major nautical marimba, harmony pluck, warm bass, and crisp rope-click percussion
+      const melody = [293.66, 0, 369.99, 440, 587.33, 0, 440, 369.99, 329.63, 0, 440, 493.88, 587.33, 0, 493.88, 369.99];
+      const harmony = [0, 0, 220, 0, 293.66, 0, 220, 0, 246.94, 0, 220, 0, 293.66, 0, 246.94, 0];
+      const bass = [146.83, 0, 0, 0, 146.83, 0, 0, 0, 164.81, 0, 0, 0, 110.0, 0, 0, 0];
+      const m = melody[step];
+      const h = harmony[step];
+      const b = bass[step];
+      if (m > 0) {
+        this.playTone('triangle', m, m * 0.996, now, 0.3, 0.044 * level, {
+          attack: 0.008,
+          pan: step % 4 < 2 ? -0.2 : 0.2,
+          filterFreq: 1750,
+          wet: 0.26,
+          channel: 'music',
+        });
+      }
+      if (h > 0) {
+        this.playTone('sine', h, h, now, 0.22, 0.022 * level, {
+          attack: 0.01,
+          pan: step % 4 < 2 ? 0.28 : -0.28,
+          wet: 0.32,
+          channel: 'music',
+        });
+      }
+      if (b > 0) {
+        this.playTone('sine', b, b * 0.99, now, 0.58, 0.062 * level, {
+          attack: 0.018,
+          channel: 'music',
+        });
+      }
+      if (isPlaying && step % 4 === 2) {
+        this.playNoiseBurst(now, 0.04, 'bandpass', 2400, 1200, 1.8, 0.016 * level, 0.003, 0.1, 0.08, 'music');
+      }
+    } else if (worldId === 'swamp') {
+      // Moody E-minor bayou pluck, resonant drone, and eerie shaker pulse
+      const melody = [164.81, 0, 196.0, 246.94, 0, 220.0, 196.0, 0, 146.83, 0, 196.0, 220.0, 246.94, 0, 196.0, 0];
+      const bass = [82.41, 0, 0, 0, 82.41, 0, 0, 0, 73.42, 0, 0, 0, 98.0, 0, 0, 0];
+      const m = melody[step];
+      const b = bass[step];
+      if (m > 0) {
+        this.playTone('triangle', m, m * 0.988, now, 0.38, 0.044 * level, {
+          attack: 0.012,
+          pan: step % 2 === 0 ? -0.24 : 0.24,
+          filterFreq: 960,
+          wet: 0.34,
+          channel: 'music',
+        });
+        this.playTone('sine', m * 2, m * 1.99, now + 0.02, 0.24, 0.012 * level, {
+          attack: 0.01,
+          pan: step % 2 === 0 ? 0.22 : -0.22,
+          wet: 0.42,
+          channel: 'music',
+        });
+      }
+      if (b > 0) {
+        this.playTone('sine', b, b * 0.982, now, 0.78, 0.068 * level, {
+          attack: 0.035,
+          channel: 'music',
+        });
+      }
+      if (isPlaying && step % 2 === 1) {
+        this.playNoiseBurst(now, 0.055, 'highpass', 3200, 1800, 1.4, 0.012 * level, 0.004, -0.15, 0.14, 'music');
+      }
+    } else {
+      // Crystalline A-minor polar celesta, harmonic aurora bell echo, and glacial chord pad
+      const melody = [440, 0, 523.25, 0, 659.25, 0, 587.33, 523.25, 392.0, 0, 523.25, 0, 659.25, 0, 783.99, 0];
+      const bass = [110.0, 0, 0, 0, 0, 0, 0, 0, 130.81, 0, 0, 0, 0, 0, 0, 0];
+      const padFifth = [164.81, 0, 0, 0, 0, 0, 0, 0, 196.0, 0, 0, 0, 0, 0, 0, 0];
+      const m = melody[step];
+      const b = bass[step];
+      const pf = padFifth[step];
+      if (m > 0) {
+        this.playTone('sine', m, m, now, 0.72, 0.038 * level, {
+          attack: 0.018,
+          pan: step % 4 < 2 ? -0.3 : 0.3,
+          wet: 0.5,
+          channel: 'music',
+        });
+        this.playTone('triangle', m * 2, m * 1.998, now + 0.03, 0.42, 0.014 * level, {
+          attack: 0.015,
+          pan: step % 4 < 2 ? 0.32 : -0.32,
+          wet: 0.56,
+          channel: 'music',
+        });
+      }
+      if (b > 0) {
+        this.playTone('triangle', b, b, now, 1.8, 0.052 * level, {
+          attack: 0.16,
+          filterFreq: 440,
+          wet: 0.48,
+          channel: 'music',
+        });
+      }
+      if (pf > 0) {
+        this.playTone('sine', pf, pf * 1.002, now + 0.05, 1.6, 0.026 * level, {
+          attack: 0.22,
+          wet: 0.55,
+          channel: 'music',
+        });
+      }
+    }
+  }
+
+  private playArcticWind(pan = 0): void {
+    const out = this.getMusicOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playNoiseBurst(now, 2.2, 'bandpass', 520, 1180, 2.2, 0.032, 0.65, pan, 0.52, 'music');
+    this.playTone('sine', this.pitchJitter(880, 0.08), this.pitchJitter(932, 0.08), now + 0.4, 1.1, 0.008, {
+      attack: 0.35,
+      pan: -pan * 0.6,
+      wet: 0.6,
+      channel: 'music',
+    });
+  }
+
   private playHarborGull(pan = 0): void {
-    const out = this.getOutput();
+    const out = this.getMusicOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
     const base = this.pitchJitter(1760, 0.08);
     // Soft distant coastal gull cry (two gentle falling whistles)
-    this.playTone('sine', base * 0.88, base * 1.18, now, 0.12, 0.014, { attack: 0.03, pan, wet: 0.65 });
-    this.playTone('sine', base * 1.18, base * 0.72, now + 0.11, 0.22, 0.012, { attack: 0.02, pan, wet: 0.65 });
+    this.playTone('sine', base * 0.88, base * 1.18, now, 0.12, 0.014, { attack: 0.03, pan, channel: 'music' });
+    this.playTone('sine', base * 1.18, base * 0.72, now + 0.11, 0.22, 0.012, { attack: 0.02, pan, channel: 'music' });
     if (Math.random() < 0.65) {
-      this.playTone('sine', base * 0.84, base * 1.08, now + 0.36, 0.1, 0.011, { attack: 0.025, pan, wet: 0.65 });
-      this.playTone('sine', base * 1.08, base * 0.68, now + 0.45, 0.2, 0.009, { attack: 0.02, pan, wet: 0.65 });
+      this.playTone('sine', base * 0.84, base * 1.08, now + 0.36, 0.1, 0.011, { attack: 0.025, pan, channel: 'music' });
+      this.playTone('sine', base * 1.08, base * 0.68, now + 0.45, 0.2, 0.009, { attack: 0.02, pan, channel: 'music' });
     }
   }
 
   private playSwampCroak(pan = 0): void {
-    const out = this.getOutput();
+    const out = this.getMusicOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
     const base = this.pitchJitter(98, 0.1);
     // Low resonant bayou bullfrog ribbit
-    this.playTone('sawtooth', base, base * 0.74, now, 0.14, 0.026, {
+    this.playTone('sawtooth', base, base * 0.74, now, 0.14, 0.024, {
       attack: 0.02,
       pan,
-      wet: 0.52,
       filterFreq: 320,
       filterQ: 2.8,
+      channel: 'music',
     });
-    this.playTone('sawtooth', base * 0.94, base * 0.68, now + 0.19, 0.18, 0.022, {
+    this.playTone('sawtooth', base * 0.94, base * 0.68, now + 0.19, 0.18, 0.02, {
       attack: 0.025,
       pan,
-      wet: 0.52,
       filterFreq: 280,
       filterQ: 2.8,
+      channel: 'music',
     });
   }
 
   /** Rich rolling surf / breakwater wave crash (adapts tone for Pirate Cove vs Bayou Swamp) */
-  playWaveCrash(intensity = 0.6, isSwamp = false, pan = 0): void {
-    const out = this.getOutput();
+  playWaveCrash(intensity = 0.6, isSwamp = false, pan = 0, channel: 'sfx' | 'music' = 'sfx'): void {
+    const out = channel === 'music' ? this.getMusicOutput() : this.getOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
     if (now - this.lastWaveCrashAt < 1.1) return;
@@ -307,7 +522,8 @@ export class SoundEffects {
       0.088 * clamped,
       attack,
       pan,
-      0.34
+      0.34,
+      channel
     );
 
     // Airy foaming crest hiss peaking just after impact
@@ -321,7 +537,8 @@ export class SoundEffects {
       (isSwamp ? 0.044 : 0.076) * clamped,
       0.16,
       pan * 0.7,
-      0.42
+      0.42,
+      channel
     );
   }
 
@@ -350,97 +567,113 @@ export class SoundEffects {
     this.playNoiseBurst(now, 0.03, 'bandpass', 1200, 620, 2.0, 0.04, 0.002, 0, 0.08);
   }
 
-  /** Layered naval cannon blast: sub-punch + breech snap + black-powder crack + brass shimmer */
+  /** Layered naval cannon blast: sub-punch + breech snap + black-powder roar + brass ring */
   playShot(multi = false, pan = 0): void {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // Layer 1: Low-end sub kick & barrel thump
-    const baseFreq = this.pitchJitter(multi ? 162 : 186, 0.06);
-    this.playTone('sine', baseFreq, multi ? 38 : 46, now, multi ? 0.17 : 0.135, multi ? 0.185 : 0.145, {
-      attack: 0.003,
-      pan,
-      wet: 0.16,
-    });
-    this.playTone('triangle', baseFreq * 1.45, 78, now, 0.07, multi ? 0.075 : 0.055, {
+    // Layer 1: Deep punchy sub kick & barrel thump
+    const baseFreq = this.pitchJitter(multi ? 172 : 196, 0.06);
+    this.playTone('sine', baseFreq, multi ? 34 : 42, now, multi ? 0.2 : 0.155, multi ? 0.21 : 0.165, {
       attack: 0.002,
       pan,
-      wet: 0.1,
+      wet: 0.18,
+    });
+    this.playTone('triangle', baseFreq * 1.65, 68, now, 0.08, multi ? 0.095 : 0.072, {
+      attack: 0.002,
+      pan,
+      wet: 0.14,
     });
 
-    // Layer 2: Crisp gunpowder crack + airy muzzle tail
+    // Layer 2: Crisp gunpowder crack + airy muzzle tail + sharp transient snap
     this.playNoiseBurst(
       now,
-      multi ? 0.14 : 0.1,
+      multi ? 0.17 : 0.125,
       'bandpass',
-      this.pitchJitter(multi ? 1050 : 1220, 0.1),
-      260,
-      1.1,
-      multi ? 0.135 : 0.095,
-      0.003,
+      this.pitchJitter(multi ? 1120 : 1340, 0.1),
+      210,
+      1.05,
+      multi ? 0.155 : 0.115,
+      0.002,
       pan,
-      0.24
+      0.28
+    );
+    this.playNoiseBurst(
+      now,
+      0.032,
+      'highpass',
+      2600,
+      1400,
+      1.2,
+      multi ? 0.082 : 0.058,
+      0.001,
+      pan,
+      0.16
     );
 
     // Layer 3: Fiery brass harmonic ring on Triple-Shot cannons
     if (multi) {
       const f = this.pitchJitter(523.25, 0.04);
-      this.playTone('sine', f, f * 0.5, now, 0.11, 0.042, { attack: 0.003, pan, wet: 0.28 });
-      this.playTone('triangle', f * 1.5, f * 0.75, now + 0.01, 0.085, 0.025, { attack: 0.004, pan, wet: 0.25 });
+      this.playTone('sine', f, f * 0.5, now, 0.13, 0.052, { attack: 0.002, pan, wet: 0.32 });
+      this.playTone('triangle', f * 1.5, f * 0.75, now + 0.01, 0.1, 0.032, { attack: 0.003, pan, wet: 0.28 });
     }
   }
 
-  /** Rich wood-plank crunch & iron knock on ship hits (throttled to stay crisp) */
+  /** Rich wood-plank crunch & iron armor knock on ship hits (throttled to stay crisp) */
   playHit(heavy = false, pan = 0): void {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
-    if (!heavy && now - this.lastHitAt < 0.035) return;
+    if (!heavy && now - this.lastHitAt < 0.032) return;
     this.lastHitAt = now;
 
     // Warm wood hull thud
-    this.playTone('triangle', this.pitchJitter(heavy ? 172 : 265, 0.09), heavy ? 46 : 74, now, heavy ? 0.17 : 0.085, heavy ? 0.15 : 0.075, {
-      attack: 0.003,
+    this.playTone('triangle', this.pitchJitter(heavy ? 185 : 275, 0.09), heavy ? 42 : 70, now, heavy ? 0.19 : 0.095, heavy ? 0.175 : 0.088, {
+      attack: 0.002,
       pan,
-      wet: heavy ? 0.24 : 0.12,
-      filterFreq: heavy ? 620 : 1050,
+      wet: heavy ? 0.28 : 0.14,
+      filterFreq: heavy ? 680 : 1180,
     });
 
     // Wood splinter / iron snap transient
     this.playNoiseBurst(
       now,
-      heavy ? 0.14 : 0.06,
+      heavy ? 0.16 : 0.072,
       'bandpass',
-      this.pitchJitter(heavy ? 880 : 1420, 0.14),
-      heavy ? 180 : 420,
-      1.6,
-      heavy ? 0.115 : 0.062,
-      0.003,
+      this.pitchJitter(heavy ? 940 : 1560, 0.14),
+      heavy ? 160 : 380,
+      1.65,
+      heavy ? 0.135 : 0.072,
+      0.002,
       pan,
-      0.16
+      0.18
     );
 
     if (heavy) {
-      // Subtle iron bolt ring
-      this.playTone('sine', this.pitchJitter(410, 0.08), 190, now + 0.008, 0.13, 0.04, {
-        attack: 0.004,
+      // Metallic armor plate clang + brief debris crack
+      this.playTone('sine', this.pitchJitter(460, 0.08), 185, now + 0.006, 0.16, 0.055, {
+        attack: 0.003,
         pan,
-        wet: 0.26,
+        wet: 0.32,
+      });
+      this.playTone('triangle', this.pitchJitter(920, 0.07), 540, now + 0.004, 0.1, 0.03, {
+        attack: 0.002,
+        pan,
+        wet: 0.34,
       });
     }
   }
 
-  /** Snappy sail wind-crack + rushing bow-wake surge on Dash */
+  /** Snappy sail wind-crack + rushing bow-wake surge + droplet shimmer on Dash */
   playDash(): void {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
-    // Brief hull push kick
-    this.playTone('sine', 155, 58, now, 0.11, 0.11, { attack: 0.005, wet: 0.12 });
-    // Crisp bow-wake surge & spray hiss
-    this.playNoiseBurst(now, 0.24, 'bandpass', 380, 1650, 1.25, 0.155, 0.012, 0, 0.24);
-    this.playNoiseBurst(now + 0.045, 0.22, 'highpass', 1200, 480, 0.85, 0.062, 0.02, 0, 0.3);
+    this.playTone('sine', 175, 52, now, 0.13, 0.13, { attack: 0.004, wet: 0.14 });
+    this.playNoiseBurst(now, 0.27, 'bandpass', 420, 1850, 1.2, 0.175, 0.01, 0, 0.28);
+    this.playNoiseBurst(now + 0.04, 0.24, 'highpass', 1400, 520, 0.85, 0.075, 0.018, 0, 0.34);
+    this.playTone('triangle', 680, 980, now + 0.02, 0.12, 0.025, { attack: 0.008, wet: 0.34 });
   }
 
   /** Escalating warm marimba/bell chime when collecting golden salvage beacons */
@@ -700,18 +933,19 @@ export class SoundEffects {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
-    // Slight detuned dual-brass chorus + deep sub-octave rumble
-    const freqs = [73.42, 98.0, 99.1, 146.83];
+    // Detuned dual-brass chorus + deep sub-octave rumble + crystalline horn edge
+    const freqs = [65.41, 73.42, 98.0, 99.2, 146.83];
     freqs.forEach((freq, idx) => {
-      this.playTone('sawtooth', freq * 1.02, freq * 0.91, now, 0.95, idx === 0 ? 0.075 : 0.052, {
-        attack: 0.09,
-        pan: (idx % 2 === 0 ? -1 : 1) * 0.18,
-        wet: 0.56,
-        filterFreq: idx === 0 ? 190 : 380,
-        filterQ: 1.4,
+      this.playTone('sawtooth', freq * 1.03, freq * 0.9, now, 1.15, idx === 0 ? 0.082 : 0.056, {
+        attack: 0.1,
+        pan: (idx % 2 === 0 ? -1 : 1) * 0.22,
+        wet: 0.62,
+        filterFreq: idx === 0 ? 170 : 420,
+        filterQ: 1.5,
       });
     });
-    this.playNoiseBurst(now + 0.02, 0.78, 'lowpass', 420, 160, 0.9, 0.065, 0.12, 0, 0.45);
+    this.playNoiseBurst(now + 0.02, 0.92, 'lowpass', 480, 140, 0.9, 0.082, 0.14, 0, 0.5);
+    this.playTone('sine', 293.66, 220, now + 0.08, 0.72, 0.036, { attack: 0.08, wet: 0.58 });
   }
 
   /** Somber sinking bell toll & low timber creak on defeat */
@@ -815,5 +1049,104 @@ export class SoundEffects {
         wet: 0.28,
       });
     });
+  }
+
+  /** Crisp exhilarating harmonic chime + breeze whoosh when Wake Dashing cleanly through a shot */
+  playPerfectDodge(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playNoiseBurst(now, 0.12, 'bandpass', 1800, 3800, 2.0, 0.075, 0.004, 0, 0.28);
+    this.playTone('sine', 659.25, 987.77, now, 0.16, 0.085, { attack: 0.003, wet: 0.36 });
+    this.playTone('triangle', 1318.51, 1567.98, now + 0.03, 0.18, 0.052, { attack: 0.003, wet: 0.42 });
+  }
+
+  /** Bright brass ship's bell ding when Harbor Broadside gauge hits 100% */
+  playBroadsideReady(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [523.25, 783.99, 1046.5].forEach((freq, i) => {
+      this.playTone('triangle', freq, freq, now + i * 0.04, 0.42, i === 2 ? 0.095 : 0.068, {
+        attack: 0.003,
+        pan: (i - 1) * 0.18,
+        wet: 0.45,
+      });
+    });
+  }
+
+  /** Thunderous 360-degree Harbor Broadside shockwave barrage */
+  playBroadsideBlast(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Deep sub-bass naval boom
+    this.playTone('sine', 120, 28, now, 0.48, 0.24, { attack: 0.004, wet: 0.4 });
+    this.playTone('sawtooth', 92, 34, now, 0.34, 0.1, { attack: 0.006, filterFreq: 260, wet: 0.35 });
+    // Rolling ring of cannon fire panning across stereo field
+    [-0.7, -0.3, 0, 0.3, 0.7].forEach((pan, i) => {
+      const t = now + i * 0.026;
+      this.playTone('triangle', this.pitchJitter(190, 0.08), 44, t, 0.18, 0.095, {
+        attack: 0.003,
+        pan,
+        wet: 0.3,
+      });
+      this.playNoiseBurst(t, 0.24, 'lowpass', 1280, 200, 0.9, 0.11, 0.004, pan, 0.32);
+    });
+    // High golden pressure ring shimmer
+    this.playNoiseBurst(now, 0.32, 'highpass', 1900, 4200, 1.0, 0.072, 0.01, 0, 0.4);
+  }
+
+  /** Empowered Sunfire crit cannon snap */
+  playCritShot(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sawtooth', 260, 72, now, 0.14, 0.11, { attack: 0.003, filterFreq: 1450, wet: 0.22 });
+    this.playTone('triangle', 880, 1320, now, 0.09, 0.068, { attack: 0.002, wet: 0.3 });
+    this.playNoiseBurst(now, 0.1, 'bandpass', 1600, 480, 1.4, 0.09, 0.003, 0, 0.22);
+  }
+
+  /** Warm nautical harp-like chord when selecting a Captain's Blessing */
+  playBlessingPick(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [392.0, 493.88, 587.33, 783.99, 987.77].forEach((freq, i) => {
+      this.playTone('triangle', freq, freq, now + i * 0.045, 0.48, 0.075, {
+        attack: 0.005,
+        pan: (i - 2) * 0.18,
+        wet: 0.46,
+      });
+    });
+  }
+
+  /** Crystalline frost shatter cannon shot for Antarctic Drift enemies */
+  playArcticShot(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastEnemyShotAt < 0.042) return;
+    this.lastEnemyShotAt = now;
+    const f = this.pitchJitter(860, 0.09);
+    this.playTone('triangle', f, f * 0.38, now, 0.15, 0.086, { attack: 0.002, pan, wet: 0.4 });
+    this.playTone('sine', f * 2.05, f * 1.35, now, 0.11, 0.044, { attack: 0.002, pan, wet: 0.44 });
+    this.playNoiseBurst(now, 0.11, 'highpass', 2400, 4200, 1.3, 0.066, 0.003, pan, 0.34);
+  }
+
+  /** Dramatic shimmering ice-nova burst for King Nanook polar bear boss attacks */
+  playIceNova(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', 135, 36, now, 0.38, 0.22, { attack: 0.005, pan, wet: 0.45 });
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+      this.playTone('triangle', freq, freq * 1.08, now + i * 0.018, 0.32, 0.052, {
+        attack: 0.003,
+        pan: pan + (i - 2) * 0.15,
+        wet: 0.56,
+      });
+    });
+    this.playNoiseBurst(now, 0.42, 'highpass', 1800, 5200, 1.1, 0.12, 0.008, pan, 0.48);
   }
 }

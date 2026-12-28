@@ -11,7 +11,7 @@
     overflow: hidden;
     overscroll-behavior: none;
     background-color: #0b3d4e;
-    font-family: 'Avenir Next', 'Segoe UI', 'Helvetica Neue', system-ui, -apple-system, sans-serif;
+    font-family: 'Rubik', 'Segoe UI', system-ui, -apple-system, sans-serif;
     touch-action: none;
     -webkit-user-select: none;
     user-select: none;
@@ -20,11 +20,12 @@
 }
 
 .font-display {
-  font-family: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  font-family: 'Paytone One', 'Rubik', sans-serif;
+  letter-spacing: 0.01em;
 }
 
 .hud-text-shadow {
-  text-shadow: 0 2px 0 rgba(7, 36, 48, 0.72), 0 4px 12px rgba(7, 36, 48, 0.45);
+  text-shadow: 0 2px 0 rgba(7, 36, 48, 0.85), 0 5px 14px rgba(7, 36, 48, 0.56);
 }
 
 .tabular-nums {
@@ -114,6 +115,43 @@
   transform-box: fill-box;
   transform-origin: center;
   animation: combo-tip-pulse 680ms ease-in-out infinite;
+}
+
+.volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 9999px;
+  border: 2px solid #182b33;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.volume-slider:focus-visible {
+  outline: 2px solid #15748a;
+  outline-offset: 2px;
+}
+
+.volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 2.5px solid #182b33;
+  background-color: #ffffff;
+  box-shadow: 0 2px 0 #182b33;
+  cursor: pointer;
+}
+
+.volume-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  border: 2.5px solid #182b33;
+  background-color: #ffffff;
+  box-shadow: 0 2px 0 #182b33;
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {

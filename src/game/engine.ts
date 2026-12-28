@@ -1,10 +1,24 @@
-import { SoundEffects } from './audio';
-import { mergeSaveData, PortalBridge } from './portal';
+import { clampVolume, SoundEffects } from './audio';
+import {
+  BoatCosmetics,
+  DEFAULT_COSMETICS,
+  getWakeOption,
+  parseCosmeticsJson,
+  sanitizeCosmetics,
+} from './cosmetics';
+import {
+  canOfferRewardedRevive,
+  mergeSaveData,
+  PortalBridge,
+  shouldShowMidgameAd,
+} from './portal';
 import {
   activatePowerUp,
   angleLerp,
   applyDamageToPlayer,
+  applySlowToPlayer,
   BOSS_NAMES,
+  MINI_BOSS_NAMES,
   buildSpawnQueue,
   buildWaveConfig,
   calculateScoreAward,
@@ -12,6 +26,7 @@ import {
   clamp,
   clampDt,
   clampInsideArena,
+  clampScreenShakeIntensity,
   countActiveAttackTokens,
   createEnemyProjectile,
   createWorld,
@@ -34,6 +49,19 @@ import {
   WORLD_NAMES,
 } from './rules';
 import {
+  BlessingDef,
+  BlessingId,
+  BlessingRanks,
+  createEmptyBlessings,
+  getBroadsideChargeGain,
+  getCritInterval,
+  getPickupMagnetRadius,
+  getTotalBlessingCount,
+  getVolleyOffsets,
+  isDraftWave,
+  pickBlessingChoices,
+} from './upgrades';
+import {
   DashAfterimage,
   Enemy,
   FloatingText,
@@ -46,6 +74,11 @@ import {
 
 const STORAGE_SCORE_KEY = 'saltbreak_best_score_v1';
 const STORAGE_WAVE_KEY = 'saltbreak_best_wave_v1';
+const STORAGE_COSMETICS_KEY = 'saltbreak_cosmetics_v1';
+const STORAGE_SFX_VOL_KEY = 'saltbreak_sfx_vol_v1';
+const STORAGE_MUSIC_VOL_KEY = 'saltbreak_music_vol_v1';
+const STORAGE_SHAKE_ENABLED_KEY = 'saltbreak_shake_enabled_v1';
+const STORAGE_SHAKE_INTENSITY_KEY = 'saltbreak_shake_intensity_v1';
 
 const PARTICLE_POOL_SIZE = 420;
 const FLOAT_TEXT_POOL_SIZE = 36;
@@ -54,6 +87,7 @@ const CONFETTI_COLORS = ['#F0B446', '#E65345', '#F6FBF9', '#34D399', '#38BDF8'];
 
 function wasBossUnlockText(wave: number, worldId: WorldId): string {
   if (wave === 11) return 'Bayou Swamp Unlocked!';
+  if (wave === 21) return 'Antarctic Drift Unlocked!';
   return `${WORLD_NAMES[worldId]} · Wave ${wave}`;
 }
 
@@ -65,6 +99,7 @@ export interface InputState {
   fireHeld: boolean;
   fireJustPressed: boolean;
   dashJustPressed: boolean;
+  broadsideJustPressed: boolean;
   pointerActive: boolean;
   pointerWorldX: number;
   pointerWorldY: number;
@@ -74,6 +109,10 @@ export interface InputState {
 
 export class GameEngine {
   readonly world: WorldState;
+  cosmetics: BoatCosmetics = { ...DEFAULT_COSMETICS };
+  screenShakeEnabled = true;
+  screenShakeIntensity = 1;
+  private miniBossSpawnedThisWave = false;
   readonly particles: Particle[];
   readonly floatingTexts: FloatingText[];
   readonly dashAfterimages: DashAfterimage[];
@@ -87,12 +126,23 @@ export class GameEngine {
     fireHeld: false,
     fireJustPressed: false,
     dashJustPressed: false,
+    broadsideJustPressed: false,
     pointerActive: false,
     pointerWorldX: 0,
     pointerWorldY: 0,
     touchMoveX: 0,
     touchMoveY: 0,
   };
+
+  broadsideCharge = 0; // 0..100
+  broadsideRingTimer = 0;
+  perfectDodges = 0;
+  maxCombo = 1;
+  blessingRanks: BlessingRanks = createEmptyBlessings();
+  draftChoices: BlessingDef[] = [];
+  private volleyCounter = 0;
+  private pendingDraftAfterClear = false;
+  private lastDraftWave = -1;
 
   private particleCursor = 0;
   private textCursor = 0;
@@ -105,12 +155,25 @@ export class GameEngine {
   private pausedByPortal = false;
   private userMuted = false;
   private portalMuted = false;
+  private reviveUsedThisRun = false;
+  private adBusy = false;
+  private lastMidgameAdAtMs = 0;
 
   constructor(onHudUpdate: (snapshot: HudSnapshot) => void) {
     this.onHudUpdate = onHudUpdate;
     const savedScore = this.readStorageInt(STORAGE_SCORE_KEY, 0);
     const savedWave = this.readStorageInt(STORAGE_WAVE_KEY, 1);
-    this.world = createWorld(savedScore, savedWave);
+    this.world = createWorld(savedScore, savedWave, 1);
+    this.cosmetics = this.readStoredCosmetics({
+      bestScore: savedScore,
+      bestWave: savedWave,
+    });
+    this.sound.setSfxVolume(this.readStorageFloat(STORAGE_SFX_VOL_KEY, 0.85));
+    this.sound.setMusicVolume(this.readStorageFloat(STORAGE_MUSIC_VOL_KEY, 0.65));
+    this.screenShakeEnabled = this.readInitialShakeEnabled();
+    this.screenShakeIntensity = clampScreenShakeIntensity(
+      this.readStorageFloat(STORAGE_SHAKE_INTENSITY_KEY, 1)
+    );
 
     this.portal = new PortalBridge({
       onAudioEnabledChange: (enabled) => {
@@ -152,8 +215,15 @@ export class GameEngine {
         this.world.bestWave = merged.bestWave;
         this.writeStorageInt(STORAGE_SCORE_KEY, merged.bestScore);
         this.writeStorageInt(STORAGE_WAVE_KEY, merged.bestWave);
-        this.emitHud(true);
       }
+      if (cloud.cosmetics) {
+        this.cosmetics = sanitizeCosmetics(cloud.cosmetics, {
+          bestScore: this.world.bestScore,
+          bestWave: this.world.bestWave,
+        });
+        this.writeStoredCosmetics(this.cosmetics);
+      }
+      this.emitHud(true);
     });
 
     this.particles = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
@@ -221,12 +291,91 @@ export class GameEngine {
     }
   }
 
+  private readStorageFloat(key: string, fallback: number): number {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw === null || raw === '') return fallback;
+      const n = parseFloat(raw);
+      return Number.isFinite(n) ? clampVolume(n) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private writeStorageFloat(key: string, value: number): void {
+    try {
+      window.localStorage.setItem(key, clampVolume(value).toFixed(2));
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }
+
+  private readInitialShakeEnabled(): boolean {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_SHAKE_ENABLED_KEY);
+      if (raw === '0' || raw === 'false') return false;
+      if (raw === '1' || raw === 'true') return true;
+      if (
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  private writeStorageBool(key: string, value: boolean): void {
+    try {
+      window.localStorage.setItem(key, value ? '1' : '0');
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }
+
+  private readStoredCosmetics(progress: { bestScore: number; bestWave: number }): BoatCosmetics {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_COSMETICS_KEY);
+      return parseCosmeticsJson(raw, progress);
+    } catch {
+      return { ...DEFAULT_COSMETICS };
+    }
+  }
+
+  private writeStoredCosmetics(cosmetics: BoatCosmetics): void {
+    try {
+      window.localStorage.setItem(STORAGE_COSMETICS_KEY, JSON.stringify(cosmetics));
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }
+
+  setCosmetic<K extends keyof BoatCosmetics>(slot: K, value: BoatCosmetics[K]): BoatCosmetics {
+    const next = sanitizeCosmetics(
+      { ...this.cosmetics, [slot]: value },
+      { bestScore: this.world.bestScore, bestWave: this.world.bestWave }
+    );
+    this.cosmetics = next;
+    this.writeStoredCosmetics(next);
+    this.portal.saveData({
+      bestScore: this.world.bestScore,
+      bestWave: this.world.bestWave,
+      cosmetics: next,
+    });
+    this.sound.unlock();
+    this.sound.playUiClick(true);
+    return next;
+  }
+
   private persistProgress(): void {
     this.writeStorageInt(STORAGE_SCORE_KEY, this.world.bestScore);
     this.writeStorageInt(STORAGE_WAVE_KEY, this.world.bestWave);
     this.portal.saveData({
       bestScore: this.world.bestScore,
       bestWave: this.world.bestWave,
+      cosmetics: this.cosmetics,
     });
   }
 
@@ -273,18 +422,23 @@ export class GameEngine {
     this.input.fireHeld = false;
     this.input.fireJustPressed = false;
     this.input.dashJustPressed = false;
+    this.input.broadsideJustPressed = false;
     this.input.touchMoveX = 0;
     this.input.touchMoveY = 0;
   }
 
+  private getEffectiveBestWave(): number {
+    return this.world.bestWave;
+  }
+
   previewWorld(worldId: WorldId): void {
     if (this.world.phase !== 'title') return;
-    if (!isWorldUnlocked(worldId, this.world.bestWave)) return;
+    if (!isWorldUnlocked(worldId, this.getEffectiveBestWave())) return;
     this.world.worldId = worldId;
-    this.world.wave = worldId === 'swamp' ? 11 : 1;
+    this.world.wave = worldId === 'arctic' ? 21 : worldId === 'swamp' ? 11 : 1;
     this.world.waveConfig = buildWaveConfig(this.world.wave);
     this.sound.unlock();
-    this.sound.playUiClick(worldId === 'swamp');
+    this.sound.playUiClick(worldId !== 'cove');
     this.emitHud(true);
   }
 
@@ -304,9 +458,24 @@ export class GameEngine {
       ? `BOSS: ${BOSS_NAMES[fresh.waveConfig.bossKind]}`
       : `${WORLD_NAMES[fresh.worldId]} · Wave ${safeStart}`;
     this.world.waveBannerTimer = fresh.waveConfig.isBossWave ? 2.4 : 2.0;
+    if (fresh.waveConfig.isBossWave) {
+      this.world.spawnTimer = 0.2;
+    }
     this.world.beaconSpawnTimer = 1.6;
     this.world.crateSpawnTimer = 11.5;
     this.damageFlash = 0;
+    this.broadsideCharge = 25;
+    this.broadsideRingTimer = 0;
+    this.perfectDodges = 0;
+    this.maxCombo = 1;
+    this.blessingRanks = createEmptyBlessings();
+    this.draftChoices = [];
+    this.volleyCounter = 0;
+    this.pendingDraftAfterClear = false;
+    this.lastDraftWave = -1;
+    this.miniBossSpawnedThisWave = false;
+    this.reviveUsedThisRun = false;
+    this.adBusy = false;
     this.clearPools();
     this.clearHeldInput();
 
@@ -349,6 +518,7 @@ export class GameEngine {
   }
 
   togglePause(): void {
+    if (this.draftChoices.length > 0) return;
     this.sound.unlock();
     this.pausedByPortal = false;
     if (this.world.phase === 'playing') {
@@ -372,17 +542,147 @@ export class GameEngine {
     const bestScore = Math.max(this.world.bestScore, this.world.score);
     const bestWave = Math.max(this.world.bestWave, this.world.wave);
     const keepWorld = isWorldUnlocked(this.world.worldId, bestWave) ? this.world.worldId : 'cove';
-    const fresh = createWorld(bestScore, bestWave, keepWorld === 'swamp' ? 11 : 1);
+    const fresh = createWorld(
+      bestScore,
+      bestWave,
+      keepWorld === 'arctic' ? 21 : keepWorld === 'swamp' ? 11 : 1
+    );
     Object.assign(this.world, fresh);
     this.world.phase = 'title';
     this.pausedByPortal = false;
     this.portal.gameplayStop();
     this.damageFlash = 0;
+    this.draftChoices = [];
+    this.pendingDraftAfterClear = false;
+    this.lastDraftWave = -1;
+    this.reviveUsedThisRun = false;
+    this.adBusy = false;
+    this.broadsideCharge = 0;
+    this.broadsideRingTimer = 0;
     this.clearPools();
     this.clearHeldInput();
     this.seedTitleShowcase();
     this.syncBodyDataset();
     this.emitHud(true);
+  }
+
+  /** Optional rewarded-ad Second Wind revive (max once per run, only on ad-enabled portals). */
+  async requestRewardedRevive(): Promise<boolean> {
+    if (this.adBusy) return false;
+    const caps = this.portal.getAdCapabilities();
+    if (
+      !canOfferRewardedRevive({
+        hasRewardedAd: caps.rewarded,
+        reviveUsedThisRun: this.reviveUsedThisRun,
+        phase: this.world.phase,
+      })
+    ) {
+      return false;
+    }
+
+    this.adBusy = true;
+    const prevPortalMuted = this.portalMuted;
+    this.portalMuted = true;
+    this.applyMuteState();
+    this.portal.gameplayStop();
+    this.emitHud(true);
+
+    let rewarded = false;
+    try {
+      rewarded = await this.portal.showRewardedAd();
+    } finally {
+      this.adBusy = false;
+      this.portalMuted = prevPortalMuted;
+      this.applyMuteState();
+    }
+
+    if (!rewarded || this.world.phase !== 'gameover') {
+      this.emitHud(true);
+      return false;
+    }
+
+    // Grant clean Second Wind revive with protective bubble and safe space
+    const w = this.world;
+    const p = w.player;
+    this.reviveUsedThisRun = true;
+    p.hp = Math.min(p.maxHp, 3);
+    p.invulnTimer = 2.6;
+    p.shieldTimer = Math.max(p.shieldTimer, 2.6);
+    p.slowTimer = 0;
+    p.hitFlashTimer = 0;
+    p.vx = 0;
+    p.vy = 0;
+    w.defeatDelayTimer = 0;
+    w.phase = 'playing';
+    w.waveBannerText = 'Second Wind!';
+    w.waveBannerTimer = 1.6;
+    this.damageFlash = 0;
+
+    // Clear enemy projectiles & active hazards near player for a fair comeback
+    w.projectiles = w.projectiles.filter(
+      (pr) => pr.fromPlayer || Math.hypot(pr.x - p.x, pr.y - p.y) > 280
+    );
+    w.hazards = w.hazards.filter(
+      (hz) => Math.hypot(hz.x - p.x, hz.y - p.y) > 260
+    );
+    for (let i = 0; i < w.enemies.length; i++) {
+      const e = w.enemies[i];
+      const dx = e.x - p.x;
+      const dy = e.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 0 && d < 200) {
+        const push = (200 - d) * 1.4;
+        e.vx += (dx / d) * push;
+        e.vy += (dy / d) * push;
+      }
+    }
+
+    this.spawnFloatText(p.x, p.y - 34, 'SECOND WIND!', '#F0B446', 1.25);
+    this.spawnParticle(p.x, p.y, 0, 0, 16, 145, 0.45, '#38BDF8', 'ring', 0.92, 0);
+    this.sound.playBlessingPick();
+    this.clearHeldInput();
+    this.portal.gameplayStart();
+    this.syncBodyDataset();
+    this.emitHud(true);
+    return true;
+  }
+
+  /** Starts a fresh run after an optional cooldown-gated midgame ad on supported portals. */
+  async restartWithOptionalAd(startWave = 1): Promise<void> {
+    if (this.adBusy) return;
+    const caps = this.portal.getAdCapabilities();
+    const nowMs = Date.now();
+    const secondsSinceLastAd =
+      this.lastMidgameAdAtMs === 0 ? Infinity : (nowMs - this.lastMidgameAdAtMs) / 1000;
+
+    if (
+      this.world.phase === 'gameover' &&
+      shouldShowMidgameAd({
+        hasMidgameAd: caps.midgame,
+        runTimeSec: this.world.runTimeSec,
+        wave: this.world.wave,
+        secondsSinceLastAd,
+      })
+    ) {
+      this.adBusy = true;
+      const prevPortalMuted = this.portalMuted;
+      this.portalMuted = true;
+      this.applyMuteState();
+      this.portal.gameplayStop();
+      this.emitHud(true);
+      try {
+        const shown = await this.portal.showMidgameAd();
+        if (shown) {
+          this.lastMidgameAdAtMs = Date.now();
+        }
+      } finally {
+        this.adBusy = false;
+        this.portalMuted = prevPortalMuted;
+        this.applyMuteState();
+      }
+    }
+
+    this.startGame(startWave);
   }
 
   toggleMute(): boolean {
@@ -391,6 +691,190 @@ export class GameEngine {
     this.applyMuteState();
     this.emitHud(true);
     return this.sound.isMuted();
+  }
+
+  setSfxVolume(volume: number): void {
+    this.sound.unlock();
+    const clean = clampVolume(volume);
+    this.sound.setSfxVolume(clean);
+    this.writeStorageFloat(STORAGE_SFX_VOL_KEY, clean);
+    this.sound.playSfxPreview();
+    this.emitHud(true);
+  }
+
+  setMusicVolume(volume: number): void {
+    this.sound.unlock();
+    const clean = clampVolume(volume);
+    this.sound.setMusicVolume(clean);
+    this.writeStorageFloat(STORAGE_MUSIC_VOL_KEY, clean);
+    this.emitHud(true);
+  }
+
+  setScreenShakeEnabled(enabled: boolean): void {
+    this.screenShakeEnabled = Boolean(enabled);
+    this.writeStorageBool(STORAGE_SHAKE_ENABLED_KEY, this.screenShakeEnabled);
+    this.emitHud(true);
+  }
+
+  toggleScreenShake(): void {
+    this.setScreenShakeEnabled(!this.screenShakeEnabled);
+  }
+
+  setScreenShakeIntensity(intensity: number): void {
+    const clean = clampScreenShakeIntensity(intensity);
+    this.screenShakeIntensity = clean;
+    this.writeStorageFloat(STORAGE_SHAKE_INTENSITY_KEY, clean);
+    this.emitHud(true);
+  }
+
+  private addBroadsideCharge(rawAmount: number): void {
+    const gain = getBroadsideChargeGain(rawAmount, this.blessingRanks.powder_kegs);
+    if (gain <= 0) return;
+    const prev = this.broadsideCharge;
+    this.broadsideCharge = Math.min(100, this.broadsideCharge + gain);
+    if (prev < 100 && this.broadsideCharge >= 100) {
+      this.sound.playBroadsideReady();
+      const p = this.world.player;
+      this.spawnParticle(p.x, p.y, 0, 0, 18, 72, 0.45, '#FDE047', 'ring', 0.92, 0);
+      this.spawnFloatText(p.x, p.y - 30, 'BROADSIDE READY! [E]', '#FDE047', 1.18);
+      this.emitHud(true);
+    }
+  }
+
+  triggerBroadside(): boolean {
+    const w = this.world;
+    if (w.phase !== 'playing' || this.draftChoices.length > 0) return false;
+    if (this.broadsideCharge < 100) return false;
+    this.sound.unlock();
+    this.broadsideCharge = 0;
+    this.broadsideRingTimer = 0.55;
+
+    const p = w.player;
+    p.squashX = 1.24;
+    p.squashY = 0.8;
+    p.invulnTimer = Math.max(p.invulnTimer, 0.35);
+    w.hitstopTimer = 0.055;
+    w.trauma = Math.min(1, w.trauma + 0.56);
+
+    const shotCount = 12 + this.blessingRanks.twin_cannon * 2;
+    const damage = 2 + Math.floor(this.blessingRanks.powder_kegs / 2);
+    for (let i = 0; i < shotCount; i++) {
+      const a = p.aimAngle + (i * Math.PI * 2) / shotCount;
+      const dx = Math.cos(a);
+      const dy = Math.sin(a);
+      w.projectiles.push({
+        id: w.nextId++,
+        x: p.x + dx * 24,
+        y: p.y + dy * 24,
+        vx: dx * 700,
+        vy: dy * 700,
+        radius: 8.5,
+        damage,
+        life: 0.78,
+        maxLife: 0.78,
+        fromPlayer: true,
+        isBroadside: true,
+        isCrit: true,
+      });
+    }
+
+    // Vaporize incoming enemy projectiles inside the shockwave blast radius
+    const clearRadius = 210;
+    let clearedShots = 0;
+    for (let i = w.projectiles.length - 1; i >= 0; i--) {
+      const pr = w.projectiles[i];
+      if (!pr.fromPlayer && distanceSq(pr.x, pr.y, p.x, p.y) <= clearRadius * clearRadius) {
+        this.spawnBurst(pr.x, pr.y, 4, '#FDE68A', 40, 120, 2.5, 4.5, 0.14, 0.28, 'spark');
+        w.projectiles.splice(i, 1);
+        clearedShots++;
+      }
+    }
+
+    // Push nearby enemies back radially
+    for (let i = 0; i < w.enemies.length; i++) {
+      const e = w.enemies[i];
+      if (e.state === 'dying') continue;
+      const dx = e.x - p.x;
+      const dy = e.y - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 1 && d < 250) {
+        const push = (1 - d / 250) * 440 * (isBossKind(e.kind) ? 0.3 : 1);
+        e.vx += (dx / d) * push;
+        e.vy += (dy / d) * push;
+      }
+    }
+
+    this.sound.playBroadsideBlast();
+    this.spawnParticle(p.x, p.y, 0, 0, 20, 215, 0.42, '#FDE047', 'ring', 0.92, 0);
+    this.spawnParticle(p.x, p.y, 0, 0, 14, 155, 0.34, '#FFF7ED', 'ring', 0.85, 0);
+    this.spawnBurst(p.x, p.y, 24, '#FDE047', 120, 340, 4, 8, 0.22, 0.48, 'spark');
+    this.spawnBurst(p.x, p.y, 16, '#E0F2FE', 80, 250, 4, 7.5, 0.26, 0.56, 'bubble');
+    this.spawnFloatText(
+      p.x,
+      p.y - 34,
+      clearedShots > 0 ? `BROADSIDE! · ${clearedShots} DEFLECT` : 'BROADSIDE!',
+      '#FDE047',
+      1.32
+    );
+    this.emitHud(true);
+    return true;
+  }
+
+  selectBlessing(id: BlessingId): void {
+    const valid = this.draftChoices.find((c) => c.id === id);
+    if (!valid) return;
+
+    this.blessingRanks[id] = Math.min(valid.maxRank, (this.blessingRanks[id] ?? 0) + 1);
+    const p = this.world.player;
+    if (id === 'iron_hull') {
+      p.maxHp = Math.min(8, p.maxHp + 1);
+      p.hp = Math.min(p.maxHp, p.hp + 2);
+    } else if (id === 'copper_plating') {
+      p.shieldTimer = Math.max(p.shieldTimer, 2.2);
+    } else if (id === 'powder_kegs') {
+      this.addBroadsideCharge(30);
+    }
+
+    this.draftChoices = [];
+    this.pendingDraftAfterClear = false;
+    this.clearHeldInput();
+    this.sound.unlock();
+    this.sound.playBlessingPick();
+    this.spawnConfetti(p.x, p.y, 24);
+    this.spawnParticle(p.x, p.y, 0, 0, 16, 86, 0.44, valid.accent, 'ring', 0.9, 0);
+    this.spawnFloatText(p.x, p.y - 34, `${valid.name.toUpperCase()}!`, valid.accent, 1.28);
+    // Immediately advance to the next wave so the cleared wave never re-triggers the draft!
+    this.advanceToNextWave();
+    this.portal.gameplayStart();
+    this.emitHud(true);
+  }
+
+  private advanceToNextWave(): void {
+    const w = this.world;
+    w.wave += 1;
+    if (w.wave > w.bestWave) {
+      w.bestWave = w.wave;
+      this.persistProgress();
+    }
+    w.waveConfig = buildWaveConfig(w.wave);
+    w.worldId = w.waveConfig.worldId;
+    w.spawnQueue = buildSpawnQueue(w.waveConfig);
+    w.spawnTimer = 0.85;
+    w.waveClearDelay = 0;
+    w.repairSpawnedThisWave = false;
+    this.pendingDraftAfterClear = false;
+    this.miniBossSpawnedThisWave = false;
+    if (this.blessingRanks.copper_plating > 0) {
+      const shieldDur = 1.2 + this.blessingRanks.copper_plating * 1.1;
+      w.player.shieldTimer = Math.max(w.player.shieldTimer, shieldDur);
+      this.spawnParticle(w.player.x, w.player.y, 0, 0, 18, 66, 0.38, '#38BDF8', 'ring', 0.88, 0);
+    }
+    w.waveBannerText = w.waveConfig.isBossWave
+      ? `Boss Wave ${w.wave}!`
+      : w.waveConfig.isMiniBossWave && w.waveConfig.miniBossName
+        ? `MINI-BOSS: ${w.waveConfig.miniBossName}!`
+        : wasBossUnlockText(w.wave, w.worldId);
+    w.waveBannerTimer = 2.2;
   }
 
   private clearPools(): void {
@@ -642,16 +1126,23 @@ export class GameEngine {
 
     const w = this.world;
 
-    // Pause freezes simulation completely
-    if (w.phase === 'paused') {
+    // Pause or Captain's Blessing draft freezes simulation while keeping gentle music ticking
+    if (w.phase === 'paused' || this.draftChoices.length > 0) {
+      this.sound.tickAmbience(dt, w.worldId, false);
+      if (this.draftChoices.length > 0) {
+        this.updateParticles(dt * 0.35);
+      }
       return;
     }
 
     // Real-time visual timers & environmental wave crashes tick even during hitstop
     w.time += dt;
-    this.sound.tickAmbience(dt, w.worldId === 'swamp', w.phase === 'playing');
+    this.sound.tickAmbience(dt, w.worldId, w.phase === 'playing');
     if (w.trauma > 0) {
       w.trauma = Math.max(0, w.trauma - dt * 1.9);
+    }
+    if (this.broadsideRingTimer > 0) {
+      this.broadsideRingTimer = Math.max(0, this.broadsideRingTimer - dt);
     }
     if (this.damageFlash > 0) {
       this.damageFlash = Math.max(0, this.damageFlash - dt * 2.8);
@@ -728,6 +1219,7 @@ export class GameEngine {
     // Clear one-shot edges
     this.input.fireJustPressed = false;
     this.input.dashJustPressed = false;
+    this.input.broadsideJustPressed = false;
 
     // Check best score live
     if (w.score > w.bestScore) {
@@ -800,7 +1292,19 @@ export class GameEngine {
     if (p.fireRecoil > 0) p.fireRecoil = Math.max(0, p.fireRecoil - dt * 6);
     tickPlayerPowerUps(p, dt);
 
-    const moveStats = getPlayerMoveStats(p);
+    const baseStats = getPlayerMoveStats(p);
+    const galeRank = this.blessingRanks.gale_sails;
+    const moveStats = {
+      accel: baseStats.accel * (1 + galeRank * 0.12),
+      maxSpeed: baseStats.maxSpeed * (1 + galeRank * 0.12),
+      dashSpeed: baseStats.dashSpeed * (1 + galeRank * 0.06),
+      dashCooldown: baseStats.dashCooldown * Math.pow(0.86, galeRank),
+    };
+
+    if (this.input.broadsideJustPressed && this.broadsideCharge >= 100) {
+      this.input.broadsideJustPressed = false;
+      this.triggerBroadside();
+    }
 
     // Input buffer for dash
     if (this.input.dashJustPressed) {
@@ -854,9 +1358,9 @@ export class GameEngine {
       // Twin side rooster-tail water spray fanning out from port & starboard hull
       const perpX = -p.dashDirY;
       const perpY = p.dashDirX;
-      const isSwamp = w.worldId === 'swamp';
-      const foamCol = isSwamp ? '#ECFCCB' : '#FFFFFF';
-      const dropletCol = isSwamp ? '#BEF264' : '#7DD3FC';
+      const wakeSkin = getWakeOption(this.cosmetics.wake, w.worldId);
+      const foamCol = wakeSkin.foam;
+      const dropletCol = wakeSkin.droplet;
 
       for (const side of [-1, 1]) {
         const sx = p.x - p.dashDirX * 8 + perpX * side * 12;
@@ -889,7 +1393,7 @@ export class GameEngine {
           5.2,
           0.6,
           0.26,
-          '#FDE68A',
+          wakeSkin.spark,
           'star',
           0.88,
           3,
@@ -982,6 +1486,7 @@ export class GameEngine {
       const sternY = p.y - Math.sin(p.angle) * 16;
       const perpX = -Math.sin(p.angle);
       const perpY = Math.cos(p.angle);
+      const wakeColor = this.cosmetics.wake === 'foam' ? '#E2F6F5' : getWakeOption(this.cosmetics.wake, w.worldId).droplet;
       this.spawnParticle(
         sternX + perpX * 6,
         sternY + perpY * 6,
@@ -990,7 +1495,7 @@ export class GameEngine {
         4.5,
         10,
         0.55,
-        '#E2F6F5',
+        wakeColor,
         'wake',
         0.48,
         1.8
@@ -1003,7 +1508,7 @@ export class GameEngine {
         4.5,
         10,
         0.55,
-        '#E2F6F5',
+        wakeColor,
         'wake',
         0.48,
         1.8
@@ -1025,14 +1530,20 @@ export class GameEngine {
     const w = this.world;
     const p = w.player;
     const multi = p.multiShotTimer > 0;
+    const twinRank = this.blessingRanks.twin_cannon;
+    const powderRank = this.blessingRanks.powder_kegs;
+    this.volleyCounter += 1;
+    const critEvery = getCritInterval(powderRank);
+    const isCrit = critEvery > 0 && this.volleyCounter % critEvery === 0;
+
     p.fireCooldown = multi
       ? PLAYER_CONSTANTS.fireCooldown * 0.88
       : PLAYER_CONSTANTS.fireCooldown;
-    p.fireRecoil = 1;
-    p.squashX = 0.92;
-    p.squashY = 1.09;
+    p.fireRecoil = isCrit ? 1.25 : 1;
+    p.squashX = isCrit ? 0.88 : 0.92;
+    p.squashY = isCrit ? 1.13 : 1.09;
 
-    const offsets = multi ? [-0.19, 0, 0.19] : [0];
+    const offsets = getVolleyOffsets(multi, twinRank);
     for (const off of offsets) {
       const a = p.aimAngle + off;
       const dirX = Math.cos(a);
@@ -1044,35 +1555,41 @@ export class GameEngine {
         id: w.nextId++,
         x: muzzleX,
         y: muzzleY,
-        vx: dirX * PLAYER_CONSTANTS.boltSpeed,
-        vy: dirY * PLAYER_CONSTANTS.boltSpeed,
-        radius: multi ? PLAYER_CONSTANTS.boltRadius + 0.8 : PLAYER_CONSTANTS.boltRadius,
-        damage: 1,
+        vx: dirX * PLAYER_CONSTANTS.boltSpeed * (isCrit ? 1.1 : 1),
+        vy: dirY * PLAYER_CONSTANTS.boltSpeed * (isCrit ? 1.1 : 1),
+        radius: PLAYER_CONSTANTS.boltRadius + (multi ? 0.8 : 0) + (isCrit ? 2.2 : 0),
+        damage: isCrit ? 2 : 1,
         life: PLAYER_CONSTANTS.boltLife,
         maxLife: PLAYER_CONSTANTS.boltLife,
         fromPlayer: true,
+        isCrit,
       });
 
       this.spawnBurst(
         muzzleX,
         muzzleY,
-        multi ? 3 : 4,
-        multi ? '#FDBA74' : '#FDE68A',
+        isCrit ? 5 : multi ? 3 : 4,
+        isCrit ? '#FEF08A' : multi ? '#FDBA74' : '#FDE68A',
         50,
-        145,
+        isCrit ? 185 : 145,
         2.5,
-        5,
+        isCrit ? 6 : 5,
         0.12,
-        0.22,
+        0.24,
         'spark'
       );
     }
 
     // Subtle recoil impulse
-    p.vx -= Math.cos(p.aimAngle) * (multi ? 34 : 28);
-    p.vy -= Math.sin(p.aimAngle) * (multi ? 34 : 28);
+    const kick = multi ? 34 : 28;
+    p.vx -= Math.cos(p.aimAngle) * kick;
+    p.vy -= Math.sin(p.aimAngle) * kick;
 
-    this.sound.playShot(multi);
+    if (isCrit) {
+      this.sound.playCritShot();
+    } else {
+      this.sound.playShot(multi);
+    }
   }
 
   private updateWaveSpawner(dt: number): void {
@@ -1117,17 +1634,31 @@ export class GameEngine {
         const nextKind = w.spawnQueue.shift()!;
         const spawned = spawnEnemy(w, nextKind);
         const boss = isBossKind(nextKind);
+        const promoteMiniBoss =
+          !boss && Boolean(w.waveConfig.isMiniBossWave) && !this.miniBossSpawnedThisWave;
+        if (promoteMiniBoss) {
+          this.miniBossSpawnedThisWave = true;
+          spawned.isMiniBoss = true;
+          spawned.radius = Math.round(spawned.radius * 1.48);
+          spawned.maxHp = Math.round(spawned.maxHp * 3.8);
+          spawned.hp = spawned.maxHp;
+          spawned.scoreValue = spawned.scoreValue * 4;
+        }
         this.spawnParticle(
           spawned.x,
           spawned.y,
           0,
           0,
-          boss ? 22 : 10,
-          boss ? 110 : 44,
-          boss ? 0.72 : 0.45,
-          boss ? '#FDE68A' : w.worldId === 'swamp' ? '#84CC16' : '#D8F3F0',
+          boss ? 22 : promoteMiniBoss ? 18 : 10,
+          boss ? 110 : promoteMiniBoss ? 84 : 44,
+          boss ? 0.72 : promoteMiniBoss ? 0.6 : 0.45,
+          boss || promoteMiniBoss
+            ? '#FDE68A'
+            : w.worldId === 'swamp'
+              ? '#84CC16'
+              : '#D8F3F0',
           'ring',
-          boss ? 0.85 : 0.6,
+          boss || promoteMiniBoss ? 0.85 : 0.6,
           0
         );
         if (boss) {
@@ -1135,6 +1666,12 @@ export class GameEngine {
           w.trauma = Math.min(1, w.trauma + 0.45);
           w.waveBannerText = `BOSS: ${BOSS_NAMES[nextKind]}`;
           w.waveBannerTimer = 2.4;
+          this.sound.playBossHorn();
+          this.emitHud(true);
+        } else if (promoteMiniBoss) {
+          w.trauma = Math.min(1, w.trauma + 0.3);
+          w.waveBannerText = `MINI-BOSS: ${w.waveConfig.miniBossName ?? MINI_BOSS_NAMES[w.worldId]}`;
+          w.waveBannerTimer = 2.2;
           this.sound.playBossHorn();
           this.emitHud(true);
         }
@@ -1176,24 +1713,24 @@ export class GameEngine {
           this.spawnFloatText(w.player.x, w.player.y - 36, `+${clearBonus} CLEAR ★`, '#FDE68A', 1.38);
         }
         this.spawnParticle(w.player.x, w.player.y, 0, 0, 18, wasBoss ? 140 : 92, 0.55, '#FDE68A', 'ring', 0.85, 0);
+        this.pendingDraftAfterClear = isDraftWave(w.wave) && this.lastDraftWave !== w.wave;
         this.emitHud(true);
       } else {
         w.waveClearDelay -= dt;
         if (w.waveClearDelay <= 0) {
-          w.wave += 1;
-          if (w.wave > w.bestWave) {
-            w.bestWave = w.wave;
-            this.persistProgress();
+          if (this.pendingDraftAfterClear && this.lastDraftWave !== w.wave) {
+            this.pendingDraftAfterClear = false;
+            this.lastDraftWave = w.wave;
+            const choices = pickBlessingChoices(this.blessingRanks, 3);
+            if (choices.length > 0) {
+              this.draftChoices = choices;
+              this.clearHeldInput();
+              this.portal.gameplayStop();
+              this.emitHud(true);
+              return;
+            }
           }
-          w.waveConfig = buildWaveConfig(w.wave);
-          w.worldId = w.waveConfig.worldId;
-          w.spawnQueue = buildSpawnQueue(w.waveConfig);
-          w.spawnTimer = 0.85;
-          w.repairSpawnedThisWave = false;
-          w.waveBannerText = w.waveConfig.isBossWave
-            ? `Boss Wave ${w.wave}!`
-            : wasBossUnlockText(w.wave, w.worldId);
-          w.waveBannerTimer = 2.2;
+          this.advanceToNextWave();
           this.emitHud(true);
         }
       }
@@ -1223,19 +1760,37 @@ export class GameEngine {
           const e = w.enemies[j];
           if (e.state === 'dying') continue;
           if (circlesOverlap(pr.x, pr.y, pr.radius, e.x, e.y, e.radius)) {
-            this.damageEnemy(e, pr.damage, pr.vx * 0.2, pr.vy * 0.2);
+            const knockMult = 0.2 * (1 + this.blessingRanks.copper_plating * 0.45);
+            this.damageEnemy(e, pr.damage, pr.vx * knockMult, pr.vy * knockMult);
+            if (pr.isCrit) {
+              this.spawnBurst(pr.x, pr.y, 7, '#FDE047', 65, 195, 3, 6, 0.16, 0.34, 'star');
+            }
             hit = true;
             break;
           }
         }
-        if (hit) {
+        if (hit && !pr.isBroadside) {
           w.projectiles.splice(i, 1);
         }
       } else {
         const p = w.player;
         if (circlesOverlap(pr.x, pr.y, pr.radius, p.x, p.y, p.radius)) {
           if (p.dashTimer > 0) {
-            // Cleanly dodge through incoming shot while Wake Dashing
+            // Reward skillful Wake Dash dodges cleanly through incoming shots!
+            if (!pr.grazed) {
+              pr.grazed = true;
+              this.perfectDodges += 1;
+              p.dashCooldown = Math.max(0, p.dashCooldown - 0.45);
+              w.comboTimer = Math.min(PLAYER_CONSTANTS.comboDuration, w.comboTimer + 1.3);
+              const bonus = calculateScoreAward(60, w.combo);
+              w.score += bonus;
+              this.addBroadsideCharge(12);
+              this.sound.playPerfectDodge();
+              this.spawnParticle(p.x, p.y, 0, 0, 14, 52, 0.28, '#67E8F9', 'ring', 0.9, 0);
+              this.spawnBurst(pr.x, pr.y, 6, '#E0F2FE', 60, 165, 2.5, 5, 0.16, 0.32, 'star');
+              this.spawnFloatText(p.x, p.y - 28, `DODGE! +${bonus}`, '#67E8F9', 1.12);
+              this.emitHud(true);
+            }
             continue;
           }
           const hit = applyDamageToPlayer(w, pr.damage, pr.vx, pr.vy);
@@ -1300,8 +1855,10 @@ export class GameEngine {
       const awarded = calculateScoreAward(basePts, w.combo);
       w.score += awarded;
       w.combo = Math.min(PLAYER_CONSTANTS.maxCombo, w.combo + 1);
+      if (w.combo > this.maxCombo) this.maxCombo = w.combo;
       w.comboTimer = PLAYER_CONSTANTS.comboDuration;
       w.comboBurstSeq += 1;
+      this.addBroadsideCharge(boss ? 45 : e.kind === 'bruiser' ? 18 : e.kind === 'mortar' ? 15 : 10);
 
       if (w.combo >= 2) {
         const tier = getComboTier(w.combo);
@@ -1339,30 +1896,44 @@ export class GameEngine {
       const burstColor = boss
         ? e.kind === 'boss_croc'
           ? '#65A30D'
-          : '#DC2626'
-        : w.worldId === 'swamp'
-          ? e.kind === 'drifter'
-            ? '#65A30D'
+          : e.kind === 'boss_frost'
+            ? '#38BDF8'
+            : '#DC2626'
+        : w.worldId === 'arctic'
+          ? e.kind === 'viper'
+            ? '#22D3EE'
             : e.kind === 'gunner'
-              ? '#84CC16'
+              ? '#7DD3FC'
               : e.kind === 'bomber'
-                ? '#BEF264'
+                ? '#38BDF8'
                 : e.kind === 'bruiser'
-                  ? '#365314'
-                  : e.kind === 'mortar'
-                    ? '#A3E635'
-                    : '#3F6212'
-          : e.kind === 'drifter'
-            ? '#DC2626'
-            : e.kind === 'gunner'
-              ? '#38BDF8'
-              : e.kind === 'bomber'
-                ? '#F97316'
-                : e.kind === 'bruiser'
-                  ? '#F59E0B'
-                  : e.kind === 'mortar'
-                    ? '#F0B446'
-                    : '#991B1B';
+                  ? '#BAE6FD'
+                  : '#E0F2FE'
+          : w.worldId === 'swamp'
+            ? e.kind === 'drifter'
+              ? '#65A30D'
+              : e.kind === 'viper'
+                ? '#22C55E'
+                : e.kind === 'gunner'
+                  ? '#84CC16'
+                  : e.kind === 'bomber'
+                    ? '#BEF264'
+                    : e.kind === 'bruiser'
+                      ? '#365314'
+                      : e.kind === 'mortar'
+                        ? '#A3E635'
+                        : '#3F6212'
+            : e.kind === 'drifter'
+              ? '#DC2626'
+              : e.kind === 'gunner'
+                ? '#38BDF8'
+                : e.kind === 'bomber'
+                  ? '#F97316'
+                  : e.kind === 'bruiser'
+                    ? '#F59E0B'
+                    : e.kind === 'mortar'
+                      ? '#F0B446'
+                      : '#991B1B';
       const boomScale = boss
         ? 1.85
         : e.kind === 'bruiser'
@@ -1381,6 +1952,27 @@ export class GameEngine {
 
       if (e.kind === 'bomber') {
         this.detonateBomber(e, true);
+      } else if (e.kind === 'cryo') {
+        // Cryo-Prism shatters into 6 radial frost shards on destruction!
+        const shardSpd = 265 * getWorldDifficultyMult(w.wave).projectileSpeedMult;
+        for (let k = 0; k < 6; k++) {
+          const a = e.angle + (k * Math.PI * 2) / 6;
+          w.projectiles.push(
+            createEnemyProjectile(
+              w.nextId++,
+              e.x + Math.cos(a) * 14,
+              e.y + Math.sin(a) * 14,
+              a,
+              shardSpd,
+              false,
+              6.5,
+              2.2,
+              true
+            )
+          );
+        }
+        this.spawnParticle(e.x, e.y, 0, 0, 18, 72, 0.36, '#67E8F9', 'ring', 0.9, 0);
+        this.spawnFloatText(e.x, e.y - 24, 'SHATTER!', '#A5F3FC', 1.15);
       }
 
       if (boss) {
@@ -1440,6 +2032,7 @@ export class GameEngine {
     const p = w.player;
     const tokenBudget = w.waveConfig.attackTokenBudget;
     const isSwamp = w.worldId === 'swamp';
+    const isArctic = w.worldId === 'arctic';
     const diff = getWorldDifficultyMult(w.wave);
 
     for (let i = w.enemies.length - 1; i >= 0; i--) {
@@ -1502,7 +2095,256 @@ export class GameEngine {
         }
       }
 
-      if (e.kind === 'drifter') {
+      if (e.kind === 'corsair') {
+        // Pirate Cove exclusive: agile Twin-Flintlock Brig firing parallel twin shots!
+        if (e.state === 'active') {
+          const strafeSign = e.id % 2 === 0 ? 1 : -1;
+          const tangentX = -dirY * strafeSign;
+          const tangentY = dirX * strafeSign;
+          const pull = dist < 170 ? -0.55 : dist > 300 ? 0.72 : 0.1;
+          const spd = spec.speed * w.waveConfig.speedMult;
+          const targetVx = (tangentX * 0.85 + dirX * pull) * spd + sepX * 0.7;
+          const targetVy = (tangentY * 0.85 + dirY * pull) * spd + sepY * 0.7;
+          e.vx += (targetVx - e.vx) * (1 - Math.exp(-5.8 * dt));
+          e.vy += (targetVy - e.vy) * (1 - Math.exp(-5.8 * dt));
+          e.angle = angleLerp(e.angle, Math.atan2(dy, dx), 1 - Math.exp(-8.5 * dt));
+
+          e.cooldownTimer -= dt;
+          if (e.cooldownTimer <= 0 && dist < 500 && countActiveAttackTokens(w.enemies) < tokenBudget) {
+            e.hasToken = true;
+            e.state = 'telegraph';
+            e.stateTimer = spec.telegraphDuration * Math.max(0.76, diff.cooldownMult);
+            e.angle = Math.atan2(dy, dx);
+            e.vx += tangentX * 140;
+            e.vy += tangentY * 140;
+          }
+        } else if (e.state === 'telegraph') {
+          e.angle = angleLerp(e.angle, Math.atan2(dy, dx), 1 - Math.exp(-6.5 * dt));
+          e.vx *= Math.exp(-6 * dt);
+          e.vy *= Math.exp(-6 * dt);
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            const shotSpeed = 355 * diff.projectileSpeedMult;
+            const perpX = -Math.sin(e.angle) * 8;
+            const perpY = Math.cos(e.angle) * 8;
+            const fwdX = Math.cos(e.angle) * (e.radius + 7);
+            const fwdY = Math.sin(e.angle) * (e.radius + 7);
+            for (const s of [-1, 1]) {
+              w.projectiles.push(
+                createEnemyProjectile(
+                  w.nextId++,
+                  e.x + fwdX + perpX * s,
+                  e.y + fwdY + perpY * s,
+                  e.angle,
+                  shotSpeed,
+                  false,
+                  7.2,
+                  3.0,
+                  false
+                )
+              );
+            }
+            this.spawnBurst(e.x + fwdX, e.y + fwdY, 8, '#FDE047', 50, 150, 3, 5.5, 0.14, 0.26, 'spark');
+            this.sound.playEnemyShot(false, this.panAt(e.x));
+            e.hasToken = false;
+            e.state = 'active';
+            e.cooldownTimer = spec.attackCooldown * diff.cooldownMult;
+          }
+        }
+      } else if (e.kind === 'shaman') {
+        // Bayou Swamp exclusive: Voodoo Lantern Skiff firing 3-way toxic burst & healing nearby swamp allies!
+        if (e.state === 'active') {
+          const strafeSign = e.id % 2 === 0 ? 1 : -1;
+          const tangentX = -dirY * strafeSign;
+          const tangentY = dirX * strafeSign;
+          const pull = dist < 210 ? -0.6 : dist > 330 ? 0.6 : 0;
+          const spd = spec.speed * w.waveConfig.speedMult;
+          const targetVx = (tangentX * 0.7 + dirX * pull) * spd + sepX * 0.65;
+          const targetVy = (tangentY * 0.7 + dirY * pull) * spd + sepY * 0.65;
+          e.vx += (targetVx - e.vx) * (1 - Math.exp(-4.2 * dt));
+          e.vy += (targetVy - e.vy) * (1 - Math.exp(-4.2 * dt));
+          e.angle = angleLerp(e.angle, Math.atan2(dy, dx), 1 - Math.exp(-6 * dt));
+
+          e.cooldownTimer -= dt;
+          if (e.cooldownTimer <= 0 && countActiveAttackTokens(w.enemies) < tokenBudget) {
+            e.hasToken = true;
+            e.state = 'telegraph';
+            e.stateTimer = spec.telegraphDuration * Math.max(0.76, diff.cooldownMult);
+            e.vx *= 0.28;
+            e.vy *= 0.28;
+          }
+        } else if (e.state === 'telegraph') {
+          e.vx *= Math.exp(-8 * dt);
+          e.vy *= Math.exp(-8 * dt);
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            // Heal nearby damaged swamp allies (+1 HP, capped at maxHp)
+            let healedAny = false;
+            for (let k = 0; k < w.enemies.length; k++) {
+              const ally = w.enemies[k];
+              if (
+                ally.id !== e.id &&
+                ally.state !== 'dying' &&
+                ally.hp < ally.maxHp &&
+                !isBossKind(ally.kind) &&
+                distanceSq(e.x, e.y, ally.x, ally.y) <= 185 * 185
+              ) {
+                ally.hp = Math.min(ally.maxHp, ally.hp + 1);
+                healedAny = true;
+                this.spawnParticle(ally.x, ally.y, 0, 0, 12, 34, 0.35, '#C084FC', 'ring', 0.85, 0);
+              }
+            }
+            if (healedAny) {
+              this.spawnParticle(e.x, e.y, 0, 0, 18, 170, 0.48, '#A855F7', 'ring', 0.45, 0);
+            }
+            // 3-way spread of toxic swamp bolts
+            const baseA = Math.atan2(dy, dx);
+            const shotSpeed = 285 * diff.projectileSpeedMult;
+            for (const off of [-0.34, 0, 0.34]) {
+              const a = baseA + off;
+              w.projectiles.push(
+                createEnemyProjectile(
+                  w.nextId++,
+                  e.x + Math.cos(a) * (e.radius + 5),
+                  e.y + Math.sin(a) * (e.radius + 5),
+                  a,
+                  shotSpeed,
+                  true,
+                  8.2,
+                  3.3,
+                  false
+                )
+              );
+            }
+            this.sound.playBroadside(true, this.panAt(e.x));
+            e.hasToken = false;
+            e.state = 'active';
+            e.cooldownTimer = spec.attackCooldown * diff.cooldownMult;
+          }
+        }
+      } else if (e.kind === 'cryo') {
+        // Antarctic Drift exclusive: Cryo-Prism Iceberg firing 4-way rotating frost beams & shattering on death!
+        if (e.state === 'active') {
+          const strafeSign = e.id % 2 === 0 ? 1 : -1;
+          const tangentX = -dirY * strafeSign;
+          const tangentY = dirX * strafeSign;
+          const pull = dist < 190 ? -0.4 : dist > 320 ? 0.55 : 0;
+          const spd = spec.speed * w.waveConfig.speedMult;
+          const targetVx = (tangentX * 0.65 + dirX * pull) * spd + sepX * 0.6;
+          const targetVy = (tangentY * 0.65 + dirY * pull) * spd + sepY * 0.6;
+          e.vx += (targetVx - e.vx) * (1 - Math.exp(-3.4 * dt));
+          e.vy += (targetVy - e.vy) * (1 - Math.exp(-3.4 * dt));
+          e.angle += dt * 0.85 * strafeSign;
+
+          e.cooldownTimer -= dt;
+          if (e.cooldownTimer <= 0 && countActiveAttackTokens(w.enemies) < tokenBudget) {
+            e.hasToken = true;
+            e.state = 'telegraph';
+            e.stateTimer = spec.telegraphDuration * Math.max(0.75, diff.cooldownMult);
+            e.vx *= 0.2;
+            e.vy *= 0.2;
+          }
+        } else if (e.state === 'telegraph') {
+          e.angle += dt * 2.8;
+          e.vx *= Math.exp(-8 * dt);
+          e.vy *= Math.exp(-8 * dt);
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            const shotSpeed = 300 * diff.projectileSpeedMult;
+            for (let k = 0; k < 4; k++) {
+              const a = e.angle + (k * Math.PI) / 2;
+              w.projectiles.push(
+                createEnemyProjectile(
+                  w.nextId++,
+                  e.x + Math.cos(a) * (e.radius + 4),
+                  e.y + Math.sin(a) * (e.radius + 4),
+                  a,
+                  shotSpeed,
+                  false,
+                  7.8,
+                  3.1,
+                  true
+                )
+              );
+            }
+            this.spawnBurst(e.x, e.y, 8, '#A5F3FC', 45, 140, 2.5, 5, 0.16, 0.3, 'spark');
+            this.sound.playEnemyShot(false, this.panAt(e.x));
+            e.hasToken = false;
+            e.state = 'active';
+            e.cooldownTimer = spec.attackCooldown * diff.cooldownMult;
+          }
+        }
+      } else if (e.kind === 'viper') {
+        // Serpentine Swamp Viper / Frost Serpent — slithers in waves, lunges, and SLOWS player on bite!
+        if (e.state === 'active') {
+          const weave = Math.sin(w.time * 5.8 + e.id * 1.9) * 0.72;
+          const tangentX = -dirY * weave;
+          const tangentY = dirX * weave;
+          const spd = spec.speed * w.waveConfig.speedMult;
+          const targetVx = (dirX + tangentX) * spd + sepX * 0.65;
+          const targetVy = (dirY + tangentY) * spd + sepY * 0.65;
+          const k = 1 - Math.exp(-7.2 * dt);
+          e.vx += (targetVx - e.vx) * k;
+          e.vy += (targetVy - e.vy) * k;
+          e.angle = angleLerp(e.angle, Math.atan2(e.vy, e.vx), 1 - Math.exp(-10 * dt));
+
+          e.cooldownTimer -= dt;
+          if (
+            e.cooldownTimer <= 0 &&
+            dist < 225 &&
+            countActiveAttackTokens(w.enemies) < tokenBudget
+          ) {
+            e.hasToken = true;
+            e.state = 'telegraph';
+            e.stateTimer = spec.telegraphDuration * Math.max(0.76, diff.cooldownMult);
+            e.chargeDirX = dirX;
+            e.chargeDirY = dirY;
+            e.angle = Math.atan2(dirY, dirX);
+            e.vx *= 0.22;
+            e.vy *= 0.22;
+          }
+        } else if (e.state === 'telegraph') {
+          e.vx *= Math.exp(-9 * dt);
+          e.vy *= Math.exp(-9 * dt);
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            e.state = 'attack';
+            e.stateTimer = 0.26;
+            const lungeSpeed = (isArctic ? 510 : 470) * Math.min(1.28, diff.speedMult);
+            e.vx = e.chargeDirX * lungeSpeed;
+            e.vy = e.chargeDirY * lungeSpeed;
+            this.sound.playLunge(this.panAt(e.x));
+            this.spawnBurst(
+              e.x,
+              e.y,
+              6,
+              isArctic ? '#67E8F9' : '#4ADE80',
+              40,
+              125,
+              2.5,
+              5,
+              0.16,
+              0.3,
+              'wake'
+            );
+          }
+        } else if (e.state === 'attack') {
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            e.state = 'recover';
+            e.stateTimer = 0.34;
+            e.hasToken = false;
+          }
+        } else if (e.state === 'recover') {
+          e.vx *= Math.exp(-6 * dt);
+          e.vy *= Math.exp(-6 * dt);
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            e.state = 'active';
+            e.cooldownTimer = spec.attackCooldown * diff.cooldownMult;
+          }
+        }
+      } else if (e.kind === 'drifter') {
         // Pirate raider sloop (Cove) / Snapping crocodile (Swamp) with active lunge attack!
         if (e.state === 'active') {
           const spd = spec.speed * w.waveConfig.speedMult;
@@ -1675,7 +2517,7 @@ export class GameEngine {
               const mx = e.x + Math.cos(a) * (e.radius + 7);
               const my = e.y + Math.sin(a) * (e.radius + 7);
               w.projectiles.push(
-                createEnemyProjectile(w.nextId++, mx, my, a, shotSpeed, isSwamp, 8, 3.2)
+                createEnemyProjectile(w.nextId++, mx, my, a, shotSpeed, isSwamp, 8, 3.2, isArctic)
               );
             }
             const fx = e.x + Math.cos(e.angle) * e.radius;
@@ -1732,7 +2574,7 @@ export class GameEngine {
             const muzzleY = e.y + Math.sin(e.angle) * (e.radius + 7);
             const shotSpeed = 305 * diff.projectileSpeedMult;
             w.projectiles.push(
-              createEnemyProjectile(w.nextId++, muzzleX, muzzleY, e.angle, shotSpeed, isSwamp, 7.5, 3.2)
+              createEnemyProjectile(w.nextId++, muzzleX, muzzleY, e.angle, shotSpeed, isSwamp, 7.5, 3.2, isArctic)
             );
             this.spawnBurst(
               muzzleX,
@@ -1763,7 +2605,11 @@ export class GameEngine {
             // Tiny recoil kick
             e.vx -= Math.cos(e.angle) * 95;
             e.vy -= Math.sin(e.angle) * 95;
-            this.sound.playEnemyShot(isSwamp, this.panAt(e.x));
+            if (w.worldId === 'arctic') {
+              this.sound.playArcticShot(this.panAt(e.x));
+            } else {
+              this.sound.playEnemyShot(isSwamp, this.panAt(e.x));
+            }
             e.hasToken = false;
             e.state = 'active';
             e.cooldownTimer = spec.attackCooldown * diff.cooldownMult;
@@ -1897,17 +2743,23 @@ export class GameEngine {
           }
         }
       } else if (isBossKind(e.kind)) {
-        // Boss AI: Captain Ironbeard (Galleon) & King Snapjaw (Giant Crocodile)
+        // Harder Multi-Phase Boss AI: Captain Ironbeard, King Snapjaw & King Nanook
+        const enraged = e.hp <= e.maxHp * 0.5;
+        const bossSpeedBoost = enraged ? 1.28 : 1;
+        const bossCdMult = (enraged ? 0.72 : 0.96) * Math.max(0.74, diff.cooldownMult);
+        const bossIsSwamp = e.kind === 'boss_croc';
+        const bossIsArctic = e.kind === 'boss_frost';
+
         if (e.state === 'active') {
-          const orbitSpeed = spec.speed * w.waveConfig.speedMult;
+          const orbitSpeed = spec.speed * w.waveConfig.speedMult * bossSpeedBoost;
           const tangentX = -dirY;
           const tangentY = dirX;
-          const pull = dist > 260 ? 0.72 : dist < 170 ? -0.45 : 0.08;
-          const targetVx = (tangentX * 0.68 + dirX * pull) * orbitSpeed;
-          const targetVy = (tangentY * 0.68 + dirY * pull) * orbitSpeed;
-          e.vx += (targetVx - e.vx) * (1 - Math.exp(-4 * dt));
-          e.vy += (targetVy - e.vy) * (1 - Math.exp(-4 * dt));
-          e.angle = angleLerp(e.angle, Math.atan2(dy, dx), 1 - Math.exp(-5.5 * dt));
+          const pull = dist > 250 ? 0.76 : dist < 160 ? -0.45 : 0.08;
+          const targetVx = (tangentX * 0.7 + dirX * pull) * orbitSpeed;
+          const targetVy = (tangentY * 0.7 + dirY * pull) * orbitSpeed;
+          e.vx += (targetVx - e.vx) * (1 - Math.exp(-4.4 * dt));
+          e.vy += (targetVy - e.vy) * (1 - Math.exp(-4.4 * dt));
+          e.angle = angleLerp(e.angle, Math.atan2(dy, dx), 1 - Math.exp(-6.2 * dt));
 
           e.cooldownTimer -= dt;
           if (e.cooldownTimer <= 0) {
@@ -1915,20 +2767,28 @@ export class GameEngine {
             e.bossPattern += 1;
 
             if (pattern === 0) {
-              // Pattern 0: 3-shot mortar/spore barrage around player
-              const spread = [
-                { ox: 0, oy: 0 },
-                { ox: 92, oy: -48 },
-                { ox: -92, oy: 48 },
-              ];
+              // Pattern 0: 3-zone (4-zone enraged!) mortar/spore/cryo barrage
+              const spread = enraged
+                ? [
+                    { ox: 0, oy: 0 },
+                    { ox: 96, oy: -48 },
+                    { ox: -96, oy: 48 },
+                    { ox: 0, oy: 92 },
+                  ]
+                : [
+                    { ox: 0, oy: 0 },
+                    { ox: 92, oy: -48 },
+                    { ox: -92, oy: 48 },
+                  ];
+              const teleDur = enraged ? 0.76 : 0.86;
               for (const s of spread) {
                 const tx = clamp(
-                  p.x + p.vx * 0.22 + s.ox,
+                  p.x + p.vx * 0.25 + s.ox,
                   w.arena.wallThickness + 60,
                   w.arena.width - w.arena.wallThickness - 60
                 );
                 const ty = clamp(
-                  p.y + p.vy * 0.22 + s.oy,
+                  p.y + p.vy * 0.25 + s.oy,
                   w.arena.wallThickness + 60,
                   w.arena.height - w.arena.wallThickness - 60
                 );
@@ -1938,20 +2798,20 @@ export class GameEngine {
                   y: ty,
                   originX: e.x,
                   originY: e.y,
-                  radius: 64,
-                  telegraphTimer: 0.92,
-                  telegraphDuration: 0.92,
+                  radius: enraged ? 68 : 64,
+                  telegraphTimer: teleDur,
+                  telegraphDuration: teleDur,
                   activeTimer: 0.25,
                   exploded: false,
                   ownerId: e.id,
                 });
               }
               this.sound.playTelegraphMortar(this.panAt(e.x));
-              e.cooldownTimer = spec.attackCooldown + 0.35;
+              e.cooldownTimer = (spec.attackCooldown + 0.2) * bossCdMult;
             } else if (pattern === 1) {
-              // Pattern 1: Heavy ramming charge / crocodile lunge
+              // Pattern 1: Heavy ramming charge / crocodile lunge / icebreaker ram
               e.state = 'telegraph';
-              e.stateTimer = spec.telegraphDuration;
+              e.stateTimer = spec.telegraphDuration * (enraged ? 0.82 : 1);
               e.chargeDirX = dirX;
               e.chargeDirY = dirY;
               e.angle = Math.atan2(dirY, dirX);
@@ -1959,54 +2819,79 @@ export class GameEngine {
               e.vy *= 0.2;
               this.sound.playTelegraphRammer(this.panAt(e.x));
             } else if (pattern === 2) {
-              // Pattern 2: 5-shot broadside cannon volley / venom fan aimed at player
+              // Pattern 2: 5-shot (7-shot enraged!) broadside cannon volley / venom / frost fan
               const baseAngle = Math.atan2(dy, dx);
-              const shotSpeed = 330 * Math.min(1.22, w.waveConfig.speedMult);
-              for (const off of [-0.42, -0.21, 0, 0.21, 0.42]) {
+              const shotSpeed = (enraged ? 375 : 340) * Math.min(1.28, w.waveConfig.speedMult);
+              const angles = enraged
+                ? [-0.57, -0.38, -0.19, 0, 0.19, 0.38, 0.57]
+                : [-0.42, -0.21, 0, 0.21, 0.42];
+              for (const off of angles) {
                 const a = baseAngle + off;
                 const mx = e.x + Math.cos(a) * (e.radius + 6);
                 const my = e.y + Math.sin(a) * (e.radius + 6);
                 w.projectiles.push(
-                  createEnemyProjectile(w.nextId++, mx, my, a, shotSpeed, e.kind === 'boss_croc', 8.5, 3.0)
+                  createEnemyProjectile(
+                    w.nextId++,
+                    mx,
+                    my,
+                    a,
+                    shotSpeed,
+                    bossIsSwamp,
+                    8.5,
+                    3.1,
+                    bossIsArctic
+                  )
                 );
               }
               this.spawnBurst(
                 e.x + Math.cos(baseAngle) * e.radius,
                 e.y + Math.sin(baseAngle) * e.radius,
-                12,
-                e.kind === 'boss_croc' ? '#BEF264' : '#FDBA74',
+                bossIsArctic ? 20 : 14,
+                bossIsArctic ? '#67E8F9' : bossIsSwamp ? '#BEF264' : '#FDBA74',
                 65,
-                190,
+                bossIsArctic ? 245 : 195,
                 3.5,
-                6.5,
+                bossIsArctic ? 7.5 : 6.5,
                 0.18,
-                0.34,
-                'spark'
+                0.38,
+                bossIsArctic ? 'star' : 'spark'
               );
-              this.sound.playBroadside(e.kind === 'boss_croc', this.panAt(e.x));
-              e.cooldownTimer = spec.attackCooldown * 0.95;
+              if (bossIsArctic) {
+                this.spawnParticle(e.x, e.y, 0, 0, e.radius * 0.85, e.radius * 2.5, 0.48, '#67E8F9', 'ring', 0.9, 0);
+                this.sound.playIceNova(this.panAt(e.x));
+              } else {
+                this.sound.playBroadside(bossIsSwamp, this.panAt(e.x));
+              }
+              e.cooldownTimer = spec.attackCooldown * 0.9 * bossCdMult;
             } else {
-              // Pattern 3: Summon escort raiders / bombers / gunners (tougher packs in Bayou Swamp!)
+              // Pattern 3: Summon tougher escort packs per world
               let escorts = 0;
               for (let k = 0; k < w.enemies.length; k++) {
                 if (w.enemies[k].state !== 'dying' && !isBossKind(w.enemies[k].kind)) {
                   escorts++;
                 }
               }
-              const maxEscorts = e.kind === 'boss_croc' ? 5 : 3;
+              const maxEscorts = bossIsArctic ? 6 : bossIsSwamp ? 5 : 4;
               if (escorts < maxEscorts) {
-                const toSpawn = Math.min(e.kind === 'boss_croc' ? 3 : 2, maxEscorts - escorts);
+                const toSpawn = Math.min(enraged ? 3 : 2, maxEscorts - escorts);
                 for (let s = 0; s < toSpawn; s++) {
-                  const escortKind =
-                    e.kind === 'boss_croc'
+                  const escortKind = bossIsArctic
+                    ? s === 0
+                      ? 'viper' // Orca
+                      : s === 1
+                        ? 'rammer' // Bull Walrus
+                        : 'drifter' // Leopard Seal
+                    : bossIsSwamp
                       ? s === 0
-                        ? 'gunner'
+                        ? 'viper' // Bayou Viper
                         : s === 1
-                          ? 'bomber'
-                          : 'drifter'
+                          ? 'rammer' // Ambush Bull Gator
+                          : 'drifter' // Bayou Gator
                       : s === 0
-                        ? 'drifter'
-                        : 'bomber';
+                        ? 'gunner' // Pirate Cannon Brig
+                        : s === 1
+                          ? 'bomber' // Powder-Keg Fire Raft (Cove only!)
+                          : 'viper'; // Hammerhead Shark
                   const spawned = spawnEnemy(w, escortKind);
                   this.spawnParticle(
                     spawned.x,
@@ -2016,7 +2901,7 @@ export class GameEngine {
                     10,
                     44,
                     0.45,
-                    isSwamp ? '#84CC16' : '#FDE68A',
+                    bossIsArctic ? '#67E8F9' : bossIsSwamp ? '#84CC16' : '#FDE68A',
                     'ring',
                     0.7,
                     0
@@ -2025,12 +2910,12 @@ export class GameEngine {
                 this.spawnFloatText(
                   e.x,
                   e.y - 52,
-                  e.kind === 'boss_croc' ? 'PACK!' : 'ALL HANDS!',
-                  '#FDE68A',
-                  1.22
+                  enraged ? 'ENRAGED!' : bossIsArctic ? 'FROST PACK!' : bossIsSwamp ? 'PACK!' : 'ALL HANDS!',
+                  bossIsArctic ? '#BAE6FD' : '#FDE68A',
+                  1.26
                 );
               }
-              e.cooldownTimer = spec.attackCooldown * 0.85 * diff.cooldownMult;
+              e.cooldownTimer = spec.attackCooldown * 0.85 * bossCdMult;
             }
           }
         } else if (e.state === 'telegraph') {
@@ -2040,7 +2925,10 @@ export class GameEngine {
           if (e.stateTimer <= 0) {
             e.state = 'attack';
             e.stateTimer = 0.62;
-            const chargeSpeed = (e.kind === 'boss_croc' ? 470 : 410) * Math.min(1.22, w.waveConfig.speedMult);
+            const chargeSpeed =
+              (bossIsArctic ? 510 : bossIsSwamp ? 495 : 445) *
+              Math.min(1.26, w.waveConfig.speedMult) *
+              (enraged ? 1.16 : 1);
             e.vx = e.chargeDirX * chargeSpeed;
             e.vy = e.chargeDirY * chargeSpeed;
             this.sound.playBossHorn();
@@ -2054,10 +2942,10 @@ export class GameEngine {
               e.y - e.chargeDirY * 32,
               -e.chargeDirX * 60,
               -e.chargeDirY * 60,
-              8,
+              7,
               1.5,
               0.28,
-              e.kind === 'boss_croc' ? '#BEF264' : '#FDE68A',
+              bossIsArctic ? '#67E8F9' : bossIsSwamp ? '#BEF264' : '#FDE68A',
               'wake',
               0.6,
               2
@@ -2089,10 +2977,28 @@ export class GameEngine {
         e.hasToken = false;
         e.vx = clamped.nx * 100;
         e.vy = clamped.ny * 100;
-        if (isBossKind(e.kind)) w.trauma = Math.min(1, w.trauma + 0.35);
+        if (isBossKind(e.kind)) {
+          w.trauma = Math.min(1, w.trauma + 0.38);
+          // Boss wall slam radiates 4-way shockwave projectiles!
+          for (const a of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+            w.projectiles.push(
+              createEnemyProjectile(
+                w.nextId++,
+                e.x + Math.cos(a) * (e.radius * 0.6),
+                e.y + Math.sin(a) * (e.radius * 0.6),
+                a,
+                265 * diff.projectileSpeedMult,
+                e.kind === 'boss_croc',
+                7.5,
+                2.2,
+                e.kind === 'boss_frost'
+              )
+            );
+          }
+        }
         this.sound.playWallSlam(this.panAt(e.x), isBossKind(e.kind));
         if (e.kind === 'rammer') {
-          this.fireRammerFlankBurst(e, isSwamp, diff.projectileSpeedMult);
+          this.fireRammerFlankBurst(e, isSwamp, diff.projectileSpeedMult, isArctic);
         }
         this.spawnBurst(e.x, e.y, 10, '#E8F8F5', 40, 140, 2.5, 5.5, 0.16, 0.34, 'circle');
       }
@@ -2100,7 +3006,7 @@ export class GameEngine {
       // Check collision with player
       if (circlesOverlap(p.x, p.y, p.radius, e.x, e.y, e.radius)) {
         if (p.dashTimer > 0) {
-          this.damageEnemy(e, isBossKind(e.kind) ? 4 : 3, p.dashDirX * 310, p.dashDirY * 310, true);
+          this.damageEnemy(e, 2, p.dashDirX * 260, p.dashDirY * 260, true);
           if (isBossKind(e.kind)) {
             // Bounce player cleanly off boss hull on dash ram
             p.dashTimer = 0;
@@ -2114,7 +3020,36 @@ export class GameEngine {
             this.damageFlash = 1;
             const crocBite =
               isSwamp && (e.kind === 'drifter' || e.kind === 'rammer' || e.kind === 'boss_croc');
-            if (crocBite) {
+            if (e.kind === 'viper') {
+              const slowed = applySlowToPlayer(p, PLAYER_CONSTANTS.slowDuration);
+              this.sound.playBite();
+              this.spawnBurst(
+                p.x,
+                p.y,
+                14,
+                isArctic ? '#67E8F9' : isSwamp ? '#4ADE80' : '#FCA5A5',
+                85,
+                220,
+                3.5,
+                6.5,
+                0.22,
+                0.45,
+                'bubble'
+              );
+              this.spawnFloatText(
+                p.x,
+                p.y - 26,
+                slowed
+                  ? isArctic
+                    ? 'ORCA BITE! SLOWED'
+                    : isSwamp
+                      ? 'VENOM! SLOWED'
+                      : 'SHARK BITE! SLOWED'
+                  : '-1 Hull',
+                isArctic ? '#A5F3FC' : isSwamp ? '#BBF7D0' : '#FECACA',
+                1.28
+              );
+            } else if (crocBite) {
               e.jawOpen = 1;
               this.sound.playBite();
               this.spawnBurst(p.x, p.y, 14, '#EF4444', 90, 250, 3.5, 7, 0.22, 0.45, 'circle');
@@ -2151,7 +3086,12 @@ export class GameEngine {
     }
   }
 
-  private fireRammerFlankBurst(e: Enemy, isSwamp: boolean, projSpeedMult: number): void {
+  private fireRammerFlankBurst(
+    e: Enemy,
+    isSwamp: boolean,
+    projSpeedMult: number,
+    isArctic = false
+  ): void {
     const w = this.world;
     const speed = 280 * projSpeedMult;
     const baseAngle = e.angle;
@@ -2160,7 +3100,7 @@ export class GameEngine {
       const mx = e.x + Math.cos(a) * (e.radius + 4);
       const my = e.y + Math.sin(a) * (e.radius + 4);
       w.projectiles.push(
-        createEnemyProjectile(w.nextId++, mx, my, a, speed, isSwamp, 7, 2.4)
+        createEnemyProjectile(w.nextId++, mx, my, a, speed, isSwamp, 7, 2.4, isArctic)
       );
     }
     this.spawnParticle(
@@ -2171,12 +3111,16 @@ export class GameEngine {
       14,
       58,
       0.34,
-      isSwamp ? '#A3E635' : '#FB923C',
+      isArctic ? '#67E8F9' : isSwamp ? '#A3E635' : '#FB923C',
       'ring',
       0.8,
       0
     );
-    this.sound.playEnemyShot(isSwamp, this.panAt(e.x));
+    if (isArctic) {
+      this.sound.playArcticShot(this.panAt(e.x));
+    } else {
+      this.sound.playEnemyShot(isSwamp, this.panAt(e.x));
+    }
   }
 
   private detonateBomber(e: Enemy, fromKill: boolean): void {
@@ -2282,6 +3226,9 @@ export class GameEngine {
     const w = this.world;
     const p = w.player;
 
+    const magnetRadius = getPickupMagnetRadius(this.blessingRanks.salvage_magnet);
+    const magnetPullSpeed = 165 + this.blessingRanks.salvage_magnet * 115;
+
     for (let i = w.pickups.length - 1; i >= 0; i--) {
       const pk = w.pickups[i];
       pk.bobPhase += dt * 3.4;
@@ -2291,14 +3238,28 @@ export class GameEngine {
         continue;
       }
 
+      // Smooth tide magnet pulls nearby salvage & crates toward the player
+      const mdx = p.x - pk.x;
+      const mdy = p.y - pk.y;
+      const md = Math.hypot(mdx, mdy);
+      if (md > 4 && md < magnetRadius) {
+        const strength = 1 - md / magnetRadius;
+        const stepDist = Math.min(md, magnetPullSpeed * (0.35 + strength * 0.9) * dt);
+        pk.x += (mdx / md) * stepDist;
+        pk.y += (mdy / md) * stepDist;
+      }
+
       if (circlesOverlap(p.x, p.y, p.radius + 8, pk.x, pk.y, pk.radius)) {
         if (pk.kind === 'beacon') {
           w.beaconsCollected += 1;
           w.combo = Math.min(PLAYER_CONSTANTS.maxCombo, w.combo + 1);
+          if (w.combo > this.maxCombo) this.maxCombo = w.combo;
           w.comboTimer = PLAYER_CONSTANTS.comboDuration;
           w.comboBurstSeq += 1;
-          const pts = calculateScoreAward(125, w.combo);
+          const beaconBase = Math.round(125 * (1 + this.blessingRanks.salvage_magnet * 0.25));
+          const pts = calculateScoreAward(beaconBase, w.combo);
           w.score += pts;
+          this.addBroadsideCharge(14);
           this.sound.playBeacon(w.combo);
           this.spawnBurst(pk.x, pk.y, 10, '#F0B446', 65, 195, 4.5, 8.5, 0.28, 0.54, 'star');
           this.spawnConfetti(pk.x, pk.y, 10);
@@ -2307,6 +3268,7 @@ export class GameEngine {
         } else if (pk.kind === 'crate' && pk.powerUp) {
           const kind = pk.powerUp;
           activatePowerUp(p, kind);
+          this.addBroadsideCharge(10);
           const color =
             kind === 'multishot' ? '#FB923C' : kind === 'shield' ? '#38BDF8' : '#2DD4BF';
           const textCol =
@@ -2402,6 +3364,10 @@ export class GameEngine {
           bossName = BOSS_NAMES[e.kind];
           bossHp = Math.max(0, Math.ceil(e.hp));
           bossMaxHp = e.maxHp;
+        } else if (e.isMiniBoss && bossName === null) {
+          bossName = `MINI-BOSS · ${w.waveConfig.miniBossName ?? MINI_BOSS_NAMES[w.worldId]}`;
+          bossHp = Math.max(0, Math.ceil(e.hp));
+          bossMaxHp = e.maxHp;
         }
       }
     }
@@ -2438,22 +3404,42 @@ export class GameEngine {
       hp: p.hp,
       maxHp: p.maxHp,
       combo: w.combo,
+      maxCombo: this.maxCombo,
       comboProgress:
         w.combo > 1 ? clamp(w.comboTimer / PLAYER_CONSTANTS.comboDuration, 0, 1) : 0,
       comboBurstSeq: w.comboBurstSeq,
       dashReadyRatio: clamp(1 - p.dashCooldown / PLAYER_CONSTANTS.dashCooldown, 0, 1),
+      broadsideCharge: Math.round(this.broadsideCharge),
+      broadsideReady: this.broadsideCharge >= 100,
+      perfectDodges: this.perfectDodges,
+      draftChoices: this.draftChoices,
+      blessingRanks: { ...this.blessingRanks },
+      totalBlessings: getTotalBlessingCount(this.blessingRanks),
       enemiesRemaining: alive + w.spawnQueue.length,
       waveBanner: w.waveBannerText,
       bossName,
       bossHp,
       bossMaxHp,
       activePowerUps,
+      slowedRatio:
+        p.slowTimer > 0 ? clamp(p.slowTimer / PLAYER_CONSTANTS.slowDuration, 0, 1) : 0,
       muted: this.sound.isMuted(),
+      sfxVolume: this.sound.getSfxVolume(),
+      musicVolume: this.sound.getMusicVolume(),
+      screenShakeEnabled: this.screenShakeEnabled,
+      screenShakeIntensity: this.screenShakeIntensity,
       runTimeSec: Math.round(w.runTimeSec),
       enemiesDefeated: w.enemiesDefeated,
       beaconsCollected: w.beaconsCollected,
       isNewBest: w.isNewBest,
       damageFlash: this.damageFlash,
+      canReviveWithAd: canOfferRewardedRevive({
+        hasRewardedAd: this.portal.getAdCapabilities().rewarded,
+        reviveUsedThisRun: this.reviveUsedThisRun,
+        phase: w.phase,
+      }),
+      reviveUsedThisRun: this.reviveUsedThisRun,
+      adBusy: this.adBusy,
     };
   }
 

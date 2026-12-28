@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { BoatCosmeticsModal } from './components/BoatCosmeticsModal';
 import { GameHud } from './components/GameHud';
 import { GameOverModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
+import { UpgradeDraftModal } from './components/UpgradeDraftModal';
+import { BoatCosmetics, DEFAULT_COSMETICS } from './game/cosmetics';
 import { GameEngine } from './game/engine';
 import { HarborRenderer } from './game/renderer';
 import { HudSnapshot, WorldId } from './game/types';
+import { BlessingId, createEmptyBlessings } from './game/upgrades';
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -18,6 +22,9 @@ export default function App() {
     dy: number;
   } | null>(null);
 
+  const [cosmetics, setCosmetics] = useState<BoatCosmetics>({ ...DEFAULT_COSMETICS });
+  const [cosmeticsOpen, setCosmeticsOpen] = useState(false);
+
   const [hud, setHud] = useState<HudSnapshot>({
     phase: 'title',
     worldId: 'cove',
@@ -29,21 +36,36 @@ export default function App() {
     hp: 5,
     maxHp: 5,
     combo: 1,
+    maxCombo: 1,
     comboProgress: 0,
     comboBurstSeq: 0,
     dashReadyRatio: 1,
+    broadsideCharge: 25,
+    broadsideReady: false,
+    perfectDodges: 0,
+    draftChoices: [],
+    blessingRanks: createEmptyBlessings(),
+    totalBlessings: 0,
     enemiesRemaining: 0,
     waveBanner: null,
     bossName: null,
     bossHp: 0,
     bossMaxHp: 0,
     activePowerUps: [],
+    slowedRatio: 0,
     muted: false,
+    sfxVolume: 0.85,
+    musicVolume: 0.65,
+    screenShakeEnabled: true,
+    screenShakeIntensity: 1,
     runTimeSec: 0,
     enemiesDefeated: 0,
     beaconsCollected: 0,
     isNewBest: false,
     damageFlash: 0,
+    canReviveWithAd: false,
+    reviveUsedThisRun: false,
+    adBusy: false,
   });
 
   useEffect(() => {
@@ -56,8 +78,8 @@ export default function App() {
     const renderer = new HarborRenderer();
     engineRef.current = engine;
     rendererRef.current = renderer;
+    setCosmetics({ ...engine.cosmetics });
 
-    // Support ?autostart=1 to launch cleanly into Wave 1 (worlds unlock sequentially)
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       engine.startGame(1);
@@ -99,16 +121,33 @@ export default function App() {
         return;
       }
 
+      const worldStartWave = (id: WorldId) =>
+        id === 'arctic' ? 21 : id === 'swamp' ? 11 : 1;
+
       if (phase === 'title') {
         if (code === 'Enter' || code === 'Space') {
-          engine.startGame(engine.world.worldId === 'swamp' ? 11 : 1);
+          engine.startGame(worldStartWave(engine.world.worldId));
         }
         return;
       }
 
       if (phase === 'gameover') {
         if (code === 'Enter' || code === 'Space' || code === 'KeyR') {
-          engine.startGame(engine.world.worldId === 'swamp' ? 11 : 1);
+          void engine.restartWithOptionalAd(worldStartWave(engine.world.worldId));
+        }
+        return;
+      }
+
+      if (engine.draftChoices.length > 0) {
+        if (code === 'Digit1' || code === 'Numpad1') {
+          const c = engine.draftChoices[0];
+          if (c) engine.selectBlessing(c.id);
+        } else if (code === 'Digit2' || code === 'Numpad2') {
+          const c = engine.draftChoices[1];
+          if (c) engine.selectBlessing(c.id);
+        } else if (code === 'Digit3' || code === 'Numpad3') {
+          const c = engine.draftChoices[2];
+          if (c) engine.selectBlessing(c.id);
         }
         return;
       }
@@ -119,7 +158,7 @@ export default function App() {
       }
 
       if (code === 'KeyR') {
-        engine.startGame(engine.world.worldId === 'swamp' ? 11 : 1);
+        engine.startGame(worldStartWave(engine.world.worldId));
         return;
       }
 
@@ -131,6 +170,9 @@ export default function App() {
       if (code === 'KeyD' || code === 'ArrowRight') engine.input.right = true;
       if (code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') {
         if (!e.repeat) engine.input.dashJustPressed = true;
+      }
+      if (code === 'KeyE' || code === 'KeyQ') {
+        if (!e.repeat) engine.input.broadsideJustPressed = true;
       }
       if (code === 'KeyF' || code === 'KeyJ') {
         engine.input.fireHeld = true;
@@ -167,6 +209,10 @@ export default function App() {
       if (engine.world.phase !== 'playing') return;
       engine.sound.unlock();
       if (e.pointerType === 'mouse') {
+        if (e.button === 2) {
+          engine.input.broadsideJustPressed = true;
+          return;
+        }
         const rect = canvas.getBoundingClientRect();
         const pt = renderer.screenToWorld(e.clientX, e.clientY, rect);
         engine.input.pointerActive = true;
@@ -234,6 +280,12 @@ export default function App() {
       }
     };
 
+    const onContextMenu = (e: MouseEvent) => {
+      if (engine.world.phase === 'playing') {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown, { passive: false });
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlurOrHide);
@@ -241,6 +293,7 @@ export default function App() {
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onTouchMove);
+    canvas.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
 
@@ -272,20 +325,47 @@ export default function App() {
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onTouchMove);
+      canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
   }, []);
 
   const handleStart = (startWave?: number) => {
+    const wid = engineRef.current?.world.worldId;
     const wave =
       typeof startWave === 'number'
         ? startWave
-        : engineRef.current?.world.worldId === 'swamp'
-          ? 11
-          : 1;
+        : wid === 'arctic'
+          ? 21
+          : wid === 'swamp'
+            ? 11
+            : 1;
+    setCosmeticsOpen(false);
     engineRef.current?.startGame(wave);
     canvasRef.current?.focus();
+  };
+
+  const handleRetryWithAd = () => {
+    const wid = engineRef.current?.world.worldId;
+    const wave = wid === 'arctic' ? 21 : wid === 'swamp' ? 11 : 1;
+    void engineRef.current?.restartWithOptionalAd(wave);
+    canvasRef.current?.focus();
+  };
+
+  const handleRevive = () => {
+    void engineRef.current?.requestRewardedRevive();
+    canvasRef.current?.focus();
+  };
+
+  const handleSelectCosmetic = <K extends keyof BoatCosmetics>(
+    slot: K,
+    value: BoatCosmetics[K]
+  ) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const next = engine.setCosmetic(slot, value);
+    setCosmetics({ ...next });
   };
 
   const handleSelectWorld = (worldId: WorldId) => {
@@ -300,6 +380,22 @@ export default function App() {
     engineRef.current?.toggleMute();
   };
 
+  const handleSetSfxVolume = (volume: number) => {
+    engineRef.current?.setSfxVolume(volume);
+  };
+
+  const handleSetMusicVolume = (volume: number) => {
+    engineRef.current?.setMusicVolume(volume);
+  };
+
+  const handleToggleScreenShake = () => {
+    engineRef.current?.toggleScreenShake();
+  };
+
+  const handleSetScreenShakeIntensity = (intensity: number) => {
+    engineRef.current?.setScreenShakeIntensity(intensity);
+  };
+
   const handleReturnTitle = () => {
     engineRef.current?.returnToTitle();
   };
@@ -311,10 +407,23 @@ export default function App() {
     engine.input.dashJustPressed = true;
   };
 
+  const handleTriggerBroadside = () => {
+    engineRef.current?.triggerBroadside();
+  };
+
+  const handleSelectBlessing = (id: BlessingId) => {
+    engineRef.current?.selectBlessing(id);
+    canvasRef.current?.focus();
+  };
+
   return (
     <main
       className={`fixed inset-0 overflow-hidden ${
-        hud.worldId === 'swamp' ? 'bg-[#113026]' : 'bg-[#0B3D4E]'
+        hud.worldId === 'arctic'
+          ? 'bg-[#0A2E4D]'
+          : hud.worldId === 'swamp'
+            ? 'bg-[#113026]'
+            : 'bg-[#0B3D4E]'
       }`}
     >
       <canvas
@@ -355,7 +464,22 @@ export default function App() {
           bestScore={hud.bestScore}
           bestWave={hud.bestWave}
           onSelectWorld={handleSelectWorld}
+          onOpenCosmetics={() => {
+            if (engineRef.current) setCosmetics({ ...engineRef.current.cosmetics });
+            setCosmeticsOpen(true);
+          }}
           onStart={handleStart}
+        />
+      )}
+
+      {hud.phase === 'title' && cosmeticsOpen && (
+        <BoatCosmeticsModal
+          cosmetics={cosmetics}
+          bestScore={hud.bestScore}
+          bestWave={hud.bestWave}
+          worldId={hud.worldId}
+          onSelect={handleSelectCosmetic}
+          onClose={() => setCosmeticsOpen(false)}
         />
       )}
 
@@ -366,6 +490,16 @@ export default function App() {
           onTogglePause={handleTogglePause}
           onRestart={handleStart}
           onTouchDash={handleTouchDash}
+          onTriggerBroadside={handleTriggerBroadside}
+        />
+      )}
+
+      {hud.draftChoices.length > 0 && (
+        <UpgradeDraftModal
+          wave={hud.wave}
+          choices={hud.draftChoices}
+          ranks={hud.blessingRanks}
+          onSelect={handleSelectBlessing}
         />
       )}
 
@@ -375,13 +509,19 @@ export default function App() {
           onResume={handleTogglePause}
           onRestart={handleStart}
           onTitle={handleReturnTitle}
+          onSetSfxVolume={handleSetSfxVolume}
+          onSetMusicVolume={handleSetMusicVolume}
+          onToggleMute={handleToggleMute}
+          onToggleScreenShake={handleToggleScreenShake}
+          onSetScreenShakeIntensity={handleSetScreenShakeIntensity}
         />
       )}
 
       {hud.phase === 'gameover' && (
         <GameOverModal
           hud={hud}
-          onRetry={handleStart}
+          onRetry={handleRetryWithAd}
+          onRevive={handleRevive}
           onTitle={handleReturnTitle}
         />
       )}

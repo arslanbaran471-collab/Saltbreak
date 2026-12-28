@@ -14,22 +14,43 @@ import {
 export const WORLD_NAMES: Record<WorldId, string> = {
   cove: 'Pirate Cove',
   swamp: 'Bayou Swamp',
+  arctic: 'Antarctic Drift',
 };
 
-export const BOSS_NAMES: Record<'boss_galleon' | 'boss_croc', string> = {
+export const BOSS_NAMES: Record<'boss_galleon' | 'boss_croc' | 'boss_frost', string> = {
   boss_galleon: 'Captain Ironbeard',
   boss_croc: 'King Snapjaw',
+  boss_frost: 'King Nanook',
 };
 
 export function getWorldForWave(wave: number): WorldId {
   const w = Math.max(1, Math.floor(wave));
   const cycle = Math.floor((w - 1) / 10);
-  return cycle % 2 === 0 ? 'cove' : 'swamp';
+  const mod = cycle % 3;
+  return mod === 0 ? 'cove' : mod === 1 ? 'swamp' : 'arctic';
 }
 
 export function isWorldUnlocked(worldId: WorldId, bestWave: number): boolean {
   if (worldId === 'cove') return true;
-  return bestWave >= 11;
+  if (worldId === 'swamp') return bestWave >= 11;
+  return bestWave >= 21;
+}
+
+export const MINI_BOSS_NAMES: Record<WorldId, string> = {
+  cove: 'Ironjaw Shark',
+  swamp: 'Bogfang Elder',
+  arctic: 'Glacier Tusk',
+};
+
+export const MINI_BOSS_KINDS: Record<WorldId, EnemyKind> = {
+  cove: 'viper',
+  swamp: 'viper',
+  arctic: 'rammer',
+};
+
+export function isMiniBossWave(wave: number): boolean {
+  const w = Math.max(1, Math.floor(wave));
+  return w % 10 === 5;
 }
 
 export function isBossWave(wave: number): boolean {
@@ -37,8 +58,10 @@ export function isBossWave(wave: number): boolean {
   return w % 10 === 0;
 }
 
-export function isBossKind(kind: EnemyKind): kind is 'boss_galleon' | 'boss_croc' {
-  return kind === 'boss_galleon' || kind === 'boss_croc';
+export function isBossKind(
+  kind: EnemyKind
+): kind is 'boss_galleon' | 'boss_croc' | 'boss_frost' {
+  return kind === 'boss_galleon' || kind === 'boss_croc' || kind === 'boss_frost';
 }
 
 export const DEFAULT_ARENA: ArenaBounds = {
@@ -53,9 +76,9 @@ export const PLAYER_CONSTANTS = {
   accel: 1550,
   maxSpeed: 310,
   friction: 6.2,
-  dashSpeed: 740,
-  dashDuration: 0.17,
-  dashCooldown: 1.05,
+  dashSpeed: 620,
+  dashDuration: 0.135,
+  dashCooldown: 1.95,
   dashBufferWindow: 0.13,
   invulnAfterHit: 1.15,
   fireCooldown: 0.19,
@@ -64,6 +87,8 @@ export const PLAYER_CONSTANTS = {
   boltLife: 1.15,
   comboDuration: 4.0,
   maxCombo: 8,
+  slowDuration: 3.2,
+  slowFactor: 0.54,
 };
 
 export const POWERUP_KINDS: PowerUpKind[] = ['multishot', 'shield', 'speed'];
@@ -111,6 +136,15 @@ export function tickPlayerPowerUps(player: Player, dt: number): void {
   if (player.speedTimer > 0) {
     player.speedTimer = Math.max(0, player.speedTimer - dt);
   }
+  if (player.slowTimer > 0) {
+    player.slowTimer = Math.max(0, player.slowTimer - dt);
+  }
+}
+
+export function applySlowToPlayer(player: Player, duration = PLAYER_CONSTANTS.slowDuration): boolean {
+  if (player.shieldTimer > 0 || player.dashTimer > 0) return false;
+  player.slowTimer = Math.max(player.slowTimer, duration);
+  return true;
 }
 
 export function getPlayerMoveStats(player: Player): {
@@ -120,11 +154,15 @@ export function getPlayerMoveStats(player: Player): {
   dashCooldown: number;
 } {
   const boosted = player.speedTimer > 0;
+  const slowed = player.slowTimer > 0;
+  const slowMult = slowed ? PLAYER_CONSTANTS.slowFactor : 1;
   return {
-    accel: boosted ? PLAYER_CONSTANTS.accel * 1.42 : PLAYER_CONSTANTS.accel,
-    maxSpeed: boosted ? PLAYER_CONSTANTS.maxSpeed * 1.42 : PLAYER_CONSTANTS.maxSpeed,
-    dashSpeed: boosted ? PLAYER_CONSTANTS.dashSpeed * 1.18 : PLAYER_CONSTANTS.dashSpeed,
-    dashCooldown: boosted ? PLAYER_CONSTANTS.dashCooldown * 0.65 : PLAYER_CONSTANTS.dashCooldown,
+    accel: (boosted ? PLAYER_CONSTANTS.accel * 1.42 : PLAYER_CONSTANTS.accel) * slowMult,
+    maxSpeed: (boosted ? PLAYER_CONSTANTS.maxSpeed * 1.42 : PLAYER_CONSTANTS.maxSpeed) * slowMult,
+    dashSpeed:
+      (boosted ? PLAYER_CONSTANTS.dashSpeed * 1.15 : PLAYER_CONSTANTS.dashSpeed) *
+      (slowed ? 0.84 : 1),
+    dashCooldown: boosted ? PLAYER_CONSTANTS.dashCooldown * 0.78 : PLAYER_CONSTANTS.dashCooldown,
   };
 }
 
@@ -141,67 +179,107 @@ export const ENEMY_SPECS: Record<
 > = {
   drifter: {
     radius: 17,
-    hp: 2,
-    speed: 112,
-    score: 100,
-    telegraphDuration: 0.35,
-    attackCooldown: 1.2,
+    hp: 3,
+    speed: 132,
+    score: 115,
+    telegraphDuration: 0.31,
+    attackCooldown: 0.98,
   },
   gunner: {
     radius: 19,
-    hp: 2,
-    speed: 96,
-    score: 165,
-    telegraphDuration: 0.56,
-    attackCooldown: 2.05,
+    hp: 3,
+    speed: 114,
+    score: 185,
+    telegraphDuration: 0.48,
+    attackCooldown: 1.68,
   },
   bomber: {
     radius: 18,
-    hp: 2,
-    speed: 148,
-    score: 195,
-    telegraphDuration: 0.65,
-    attackCooldown: 0.9,
+    hp: 3,
+    speed: 168,
+    score: 215,
+    telegraphDuration: 0.56,
+    attackCooldown: 0.78,
   },
   bruiser: {
     radius: 26,
-    hp: 6,
-    speed: 74,
-    score: 290,
-    telegraphDuration: 0.68,
-    attackCooldown: 2.55,
+    hp: 8,
+    speed: 88,
+    score: 320,
+    telegraphDuration: 0.58,
+    attackCooldown: 2.05,
   },
   mortar: {
     radius: 23,
-    hp: 4,
-    speed: 28,
-    score: 220,
-    telegraphDuration: 0.78,
-    attackCooldown: 3.1,
+    hp: 5,
+    speed: 38,
+    score: 245,
+    telegraphDuration: 0.68,
+    attackCooldown: 2.45,
   },
   rammer: {
     radius: 18,
-    hp: 3,
-    speed: 135,
-    score: 180,
-    telegraphDuration: 0.65,
-    attackCooldown: 2.35,
+    hp: 4,
+    speed: 158,
+    score: 205,
+    telegraphDuration: 0.54,
+    attackCooldown: 1.85,
+  },
+  viper: {
+    radius: 16,
+    hp: 4,
+    speed: 185,
+    score: 250,
+    telegraphDuration: 0.28,
+    attackCooldown: 1.18,
+  },
+  corsair: {
+    radius: 20,
+    hp: 6,
+    speed: 166,
+    score: 295,
+    telegraphDuration: 0.38,
+    attackCooldown: 1.42,
+  },
+  shaman: {
+    radius: 21,
+    hp: 7,
+    speed: 106,
+    score: 350,
+    telegraphDuration: 0.46,
+    attackCooldown: 1.85,
+  },
+  cryo: {
+    radius: 20,
+    hp: 7,
+    speed: 90,
+    score: 390,
+    telegraphDuration: 0.44,
+    attackCooldown: 1.62,
   },
   boss_galleon: {
     radius: 44,
-    hp: 36,
-    speed: 62,
-    score: 1500,
-    telegraphDuration: 0.85,
-    attackCooldown: 2.1,
+    hp: 68,
+    speed: 84,
+    score: 2100,
+    telegraphDuration: 0.58,
+    attackCooldown: 1.38,
   },
   boss_croc: {
-    radius: 44,
-    hp: 46,
-    speed: 78,
-    score: 2000,
-    telegraphDuration: 0.72,
-    attackCooldown: 1.85,
+    radius: 45,
+    hp: 88,
+    speed: 102,
+    score: 2700,
+    telegraphDuration: 0.48,
+    attackCooldown: 1.22,
+  },
+  boss_frost: {
+    radius: 48,
+    hp: 116,
+    speed: 98,
+    score: 3400,
+    telegraphDuration: 0.46,
+    attackCooldown: 1.12,
   },
 };
 
@@ -285,15 +363,19 @@ export function getWorldDifficultyMult(wave: number): WorldDifficultyMult {
   const localWave = ((w - 1) % 10) + 1;
   const cycle = Math.floor((w - 1) / 10);
   const isSwamp = worldId === 'swamp';
+  const isArctic = worldId === 'arctic';
 
   return {
     speedMult: Math.min(
-      1.85,
-      1 + (localWave - 1) * 0.068 + cycle * 0.16 + (isSwamp ? 0.12 : 0)
+      2.15,
+      1 + (localWave - 1) * 0.08 + cycle * 0.16 + (isSwamp ? 0.16 : isArctic ? 0.28 : 0)
     ),
-    hpMult: 1 + cycle * 0.35 + (isSwamp ? 0.2 : 0),
-    cooldownMult: Math.max(0.62, 1 - cycle * 0.14 - (isSwamp ? 0.1 : 0)),
-    projectileSpeedMult: Math.min(1.48, 1 + cycle * 0.16 + (isSwamp ? 0.1 : 0)),
+    hpMult: 1 + cycle * 0.34 + (isSwamp ? 0.32 : isArctic ? 0.55 : 0),
+    cooldownMult: Math.max(0.48, 1 - cycle * 0.14 - (isSwamp ? 0.14 : isArctic ? 0.24 : 0)),
+    projectileSpeedMult: Math.min(
+      1.72,
+      1 + cycle * 0.16 + (isSwamp ? 0.14 : isArctic ? 0.24 : 0)
+    ),
   };
 }
 
@@ -311,8 +393,10 @@ export function buildWaveConfig(wave: number): WaveConfig {
   const w = Math.max(1, Math.floor(wave));
   const worldId = getWorldForWave(w);
   const isSwamp = worldId === 'swamp';
+  const isArctic = worldId === 'arctic';
   const cycle = Math.floor((w - 1) / 10);
   const bossWave = isBossWave(w);
+  const miniBossWave = isMiniBossWave(w);
   const localWave = ((w - 1) % 10) + 1;
   const { speedMult } = getWorldDifficultyMult(w);
 
@@ -321,73 +405,116 @@ export function buildWaveConfig(wave: number): WaveConfig {
       wave: w,
       worldId,
       isBossWave: true,
+      isMiniBossWave: false,
+      miniBossKind: null,
+      miniBossName: null,
       drifters: 0,
       gunners: 0,
       bombers: 0,
       bruisers: 0,
       mortars: 0,
       rammers: 0,
-      bossKind: worldId === 'cove' ? 'boss_galleon' : 'boss_croc',
+      vipers: 0,
+      specials: 0,
+      bossKind:
+        worldId === 'cove'
+          ? 'boss_galleon'
+          : worldId === 'swamp'
+            ? 'boss_croc'
+            : 'boss_frost',
       speedMult,
-      spawnInterval: 1.0,
-      maxConcurrent: isSwamp ? 8 : 6,
-      attackTokenBudget: isSwamp ? 6 : 4,
+      spawnInterval: 0.85,
+      maxConcurrent: isArctic ? 11 : isSwamp ? 9 : 8,
+      attackTokenBudget: isArctic ? 8 : isSwamp ? 6 : 5,
     };
   }
 
-  const swampBonus = isSwamp ? 1 : 0;
-  const drifters = 2 + Math.floor(localWave * 1.15) + swampBonus + cycle;
+  const tierBonus = isArctic ? 2 : isSwamp ? 1 : 0;
+  const drifters =
+    2 + Math.floor(localWave * 1.15) + tierBonus + cycle + (isSwamp ? 2 : isArctic ? 1 : 0);
   const gunners =
     localWave === 1
-      ? isSwamp
-        ? 3
-        : 2
-      : Math.min(7, 1 + Math.floor(localWave * 0.8) + swampBonus + cycle);
+      ? isArctic
+        ? 4
+        : isSwamp
+          ? 3
+          : 2
+      : Math.min(8, 1 + Math.floor(localWave * 0.8) + tierBonus + cycle);
+  // Only Pirate Cove uses exploding powder-keg bombers — Swamp & Arctic use world-native creatures!
   const bombers =
-    localWave < 2 && !isSwamp
+    worldId !== 'cove' || localWave < 2
       ? 0
-      : Math.min(5, Math.floor(localWave * 0.55) + swampBonus + (cycle > 0 ? 1 : 0));
+      : Math.min(6, Math.floor(localWave * 0.55) + (cycle > 0 ? 1 : 0));
   const bruisers =
-    localWave < 3 && !isSwamp
+    localWave < 3 && !isSwamp && !isArctic
       ? 0
       : Math.min(
-          4,
-          Math.max(1, Math.floor((localWave + (isSwamp ? 1 : -1)) * 0.45) + (cycle > 0 ? 1 : 0))
+          5,
+          Math.max(
+            1,
+            Math.floor((localWave + (isArctic ? 2 : isSwamp ? 1 : -1)) * 0.45) +
+              (cycle > 0 ? 1 : 0)
+          )
         );
   const mortars =
     localWave === 1
-      ? isSwamp
-        ? 2
-        : 1
-      : Math.min(5, Math.floor((localWave + 1) * 0.65) + swampBonus);
+      ? isArctic
+        ? 3
+        : isSwamp
+          ? 2
+          : 1
+      : Math.min(6, Math.floor((localWave + 1) * 0.65) + tierBonus);
   const rammers =
-    localWave < 2 && !isSwamp
+    localWave < 2 && !isSwamp && !isArctic
       ? 0
-      : Math.min(6, Math.floor((localWave - (isSwamp ? 0 : 1)) * 0.85) + 1 + swampBonus);
+      : Math.min(
+          8,
+          Math.floor((localWave - (isSwamp || isArctic ? 0 : 1)) * 0.85) +
+            1 +
+            tierBonus +
+            (isArctic ? 2 : 0)
+        );
+  const vipers =
+    isSwamp || isArctic
+      ? Math.min(7, (isArctic ? 2 : 2) + Math.floor(localWave * 0.55))
+      : localWave < 2
+        ? 0
+        : Math.min(4, Math.floor(localWave * 0.45));
+  const specials =
+    worldId === 'cove'
+      ? localWave < 3
+        ? 0
+        : Math.min(4, Math.floor((localWave - 1) * 0.5))
+      : Math.min(5, (isArctic ? 2 : 1) + Math.floor(localWave * 0.45));
 
   const spawnInterval = Math.max(
-    isSwamp ? 0.46 : 0.56,
-    1.42 - (localWave - 1) * 0.09 - cycle * 0.14 - (isSwamp ? 0.12 : 0)
+    isArctic ? 0.3 : isSwamp ? 0.36 : 0.45,
+    1.2 - (localWave - 1) * 0.09 - cycle * 0.11 - (isArctic ? 0.22 : isSwamp ? 0.14 : 0)
   );
   const maxConcurrent = Math.min(
-    16,
-    5 + Math.floor(localWave * 0.9) + (isSwamp ? 3 : 0) + cycle
+    20,
+    6 + Math.floor(localWave * 0.95) + (isArctic ? 6 : isSwamp ? 4 : 0) + cycle
   );
   const attackTokenBudget = Math.min(
-    8,
-    3 + Math.floor(localWave / 3) + (isSwamp ? 2 : 0) + cycle
+    12,
+    4 + Math.floor(localWave / 3) + (isArctic ? 3 : isSwamp ? 2 : 1) + cycle
   );
 
   return {
     wave: w,
     worldId,
     isBossWave: false,
+    isMiniBossWave: miniBossWave,
+    miniBossKind: miniBossWave ? MINI_BOSS_KINDS[worldId] : null,
+    miniBossName: miniBossWave ? MINI_BOSS_NAMES[worldId] : null,
     drifters,
     gunners,
     bombers,
     bruisers,
     mortars,
     rammers,
+    vipers,
+    specials,
     bossKind: null,
     speedMult,
     spawnInterval,
@@ -400,24 +527,33 @@ export function buildSpawnQueue(config: WaveConfig): EnemyKind[] {
   if (config.isBossWave && config.bossKind) {
     return [config.bossKind];
   }
+  const specialKind: EnemyKind =
+    config.worldId === 'arctic' ? 'cryo' : config.worldId === 'swamp' ? 'shaman' : 'corsair';
   const queue: EnemyKind[] = [];
+  if (config.isMiniBossWave && config.miniBossKind) {
+    queue.push(config.miniBossKind);
+  }
   const total =
     config.drifters +
     config.gunners +
     config.bombers +
     config.bruisers +
     config.mortars +
-    config.rammers;
+    config.rammers +
+    config.vipers +
+    config.specials;
   let d = config.drifters;
   let g = config.gunners;
   let b = config.bombers;
   let br = config.bruisers;
   let m = config.mortars;
   let r = config.rammers;
+  let v = config.vipers;
+  let sp = config.specials;
 
-  // Deterministic interleaved mix: opens with drifter then gunner, then weaves bombers/bruisers/rammers/mortars
+  // Deterministic interleaved mix: weaves gunners, vipers, world-specials, bombers, rammers, mortars, bruisers
   for (let i = 0; i < total; i++) {
-    const slot = i % 6;
+    const slot = i % 8;
     if (i === 0 && d > 0) {
       queue.push('drifter');
       d--;
@@ -427,18 +563,30 @@ export function buildSpawnQueue(config: WaveConfig): EnemyKind[] {
     } else if (slot === 1 && g > 0) {
       queue.push('gunner');
       g--;
-    } else if (slot === 2 && b > 0) {
+    } else if (slot === 2 && v > 0) {
+      queue.push('viper');
+      v--;
+    } else if (slot === 3 && sp > 0) {
+      queue.push(specialKind);
+      sp--;
+    } else if (slot === 4 && b > 0) {
       queue.push('bomber');
       b--;
-    } else if (slot === 3 && r > 0) {
+    } else if (slot === 5 && r > 0) {
       queue.push('rammer');
       r--;
-    } else if (slot === 4 && m > 0) {
+    } else if (slot === 6 && m > 0) {
       queue.push('mortar');
       m--;
-    } else if (slot === 5 && br > 0) {
+    } else if (slot === 7 && br > 0) {
       queue.push('bruiser');
       br--;
+    } else if (sp > 0) {
+      queue.push(specialKind);
+      sp--;
+    } else if (v > 0) {
+      queue.push('viper');
+      v--;
     } else if (g > 0) {
       queue.push('gunner');
       g--;
@@ -546,9 +694,10 @@ export function createEnemyProjectile(
   speed: number,
   isSwamp: boolean,
   radius = 7.5,
-  life = 3.1
+  life = 3.1,
+  isArctic = false
 ): Projectile {
-  const safeSpeed = clamp(speed, 160, 520);
+  const safeSpeed = clamp(speed, 160, 560);
   return {
     id,
     x: originX,
@@ -561,6 +710,7 @@ export function createEnemyProjectile(
     maxLife: life,
     fromPlayer: false,
     isSwamp,
+    isArctic,
   };
 }
 
@@ -590,6 +740,7 @@ export function createInitialPlayer(arena: ArenaBounds): Player {
     multiShotTimer: 0,
     shieldTimer: 0,
     speedTimer: 0,
+    slowTimer: 0,
   };
 }
 
@@ -704,18 +855,26 @@ export function spawnEnemy(
     state: 'active',
     stateTimer: 0,
     cooldownTimer: boss
-      ? 1.75
+      ? 1.35
       : kind === 'mortar'
-        ? 1.2 + rand() * 0.9
+        ? 1.15 + rand() * 0.85
         : kind === 'bruiser'
-          ? 1.35 + rand() * 0.85
+          ? 1.3 + rand() * 0.8
           : kind === 'gunner'
-            ? 0.9 + rand() * 0.65
-            : kind === 'rammer'
-              ? 0.95 + rand() * 0.75
-              : kind === 'drifter'
-                ? 1.15 + rand() * 0.9
-                : 0.4,
+            ? 0.85 + rand() * 0.6
+            : kind === 'corsair'
+              ? 0.95 + rand() * 0.6
+              : kind === 'shaman'
+                ? 1.2 + rand() * 0.7
+                : kind === 'cryo'
+                  ? 1.0 + rand() * 0.6
+                  : kind === 'viper'
+                    ? 0.85 + rand() * 0.65
+                    : kind === 'rammer'
+                      ? 0.9 + rand() * 0.7
+                      : kind === 'drifter'
+                        ? 1.1 + rand() * 0.85
+                        : 0.4,
     hitFlashTimer: 0,
     hitSquish: 0,
     spawnScale: boss ? 0.55 : 0.25,
@@ -855,3 +1014,21 @@ export function angleLerp(a: number, b: number, t: number): number {
   while (diff < -Math.PI) diff += Math.PI * 2;
   return a + diff * clamp(t, 0, 1);
 }
+
+export function clampScreenShakeIntensity(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return clamp(value, 0, 1);
+}
+
+export function computeScreenShakeMagnitude(
+  trauma: number,
+  enabled: boolean,
+  intensity: number
+): number {
+  if (!enabled || !Number.isFinite(trauma) || trauma <= 0) return 0;
+  const scaled = clampScreenShakeIntensity(intensity);
+  if (scaled <= 0) return 0;
+  const t = clamp(trauma, 0, 1);
+  return t * t * 11 * scaled;
+}
+

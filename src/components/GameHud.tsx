@@ -8,6 +8,7 @@ interface GameHudProps {
   onTogglePause: () => void;
   onRestart: () => void;
   onTouchDash: () => void;
+  onTriggerBroadside: () => void;
 }
 
 function HullPip({ full }: { full: boolean }) {
@@ -201,7 +202,8 @@ function UtilityButtons({
 }
 
 function ScoreCluster({ hud }: { hud: HudSnapshot }) {
-  const accent = hud.worldId === 'swamp' ? '#A3E635' : '#F0B446';
+  const accent =
+    hud.worldId === 'arctic' ? '#38BDF8' : hud.worldId === 'swamp' ? '#A3E635' : '#F0B446';
   return (
     <div className="flex items-center gap-2.5 sm:gap-3 px-3 sm:px-4 py-1 sm:py-1.5 rounded-lg bg-[#082430]/82 border-2 border-[#162932] shadow-[0_2px_0_#162932,inset_0_1px_0_rgba(255,248,220,0.14)] leading-none">
       <div
@@ -262,7 +264,12 @@ function BossBar({ hud }: { hud: HudSnapshot }) {
           className="h-full origin-left transition-transform duration-100"
           style={{
             transform: `scaleX(${pct})`,
-            backgroundColor: hud.worldId === 'swamp' ? '#84CC16' : '#E65345',
+            backgroundColor:
+              hud.worldId === 'arctic'
+                ? '#38BDF8'
+                : hud.worldId === 'swamp'
+                  ? '#84CC16'
+                  : '#E65345',
           }}
         />
       </div>
@@ -484,9 +491,11 @@ export function GameHud({
   onTogglePause,
   onRestart,
   onTouchDash,
+  onTriggerBroadside,
 }: GameHudProps) {
   const isCritical = hud.hp <= 1;
   const dashReady = hud.dashReadyRatio >= 0.99;
+  const broadPct = Math.max(0, Math.min(1, hud.broadsideCharge / 100));
 
   return (
     <div
@@ -552,6 +561,19 @@ export function GameHud({
                       }}
                     />
                   </div>
+                  <div
+                    className="w-14 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden"
+                    data-testid="broadside-bar-mobile"
+                    aria-label={`Broadside charge ${hud.broadsideCharge}%`}
+                  >
+                    <div
+                      className="h-full transition-transform duration-100 origin-left rounded-full"
+                      style={{
+                        transform: `scaleX(${broadPct})`,
+                        backgroundColor: hud.broadsideReady ? '#FDE047' : '#FB923C',
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -567,6 +589,13 @@ export function GameHud({
               <ScoreCluster hud={hud} />
             </div>
             <PowerUpStrip items={hud.activePowerUps} centered />
+            {hud.slowedRatio > 0.02 && (
+              <div className="flex justify-center">
+                <div className="px-2.5 py-0.5 rounded-md bg-[#0B2A35]/90 border border-[#162932] text-[10px] font-extrabold tracking-wider uppercase text-[#86EFAC]">
+                  {hud.worldId === 'arctic' ? 'Chilled' : 'Slowed'}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Tablet & Desktop single slim top row (rock-solid centered Score crest) */}
@@ -585,22 +614,78 @@ export function GameHud({
                     <HullPip key={i} full={i < hud.hp} />
                   ))}
                 </div>
-                <div className="flex items-center gap-1.5 pl-0.5">
-                  <span className="text-[9px] font-bold tracking-wider uppercase text-[#D8F3F0]/90 hud-text-shadow">
-                    Dash
-                  </span>
-                  <div className="w-16 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
+                <div className="flex items-center gap-2 pl-0.5">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[9px] font-bold tracking-wider uppercase text-[#D8F3F0]/90 hud-text-shadow">
+                      Dash
+                    </span>
+                    <div className="w-14 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
+                      <div
+                        className="h-full transition-transform duration-75 origin-left rounded-full"
+                        style={{
+                          transform: `scaleX(${hud.dashReadyRatio})`,
+                          backgroundColor: dashReady ? '#F0B446' : '#7DD3CE',
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onTriggerBroadside();
+                    }}
+                    disabled={!hud.broadsideReady}
+                    data-testid="broadside-bar-desktop"
+                    aria-label={
+                      hud.broadsideReady
+                        ? 'Broadside ready, press E or click to fire'
+                        : `Broadside charge ${hud.broadsideCharge}%`
+                    }
+                    className={`pointer-events-auto inline-flex items-center gap-1 ${
+                      hud.broadsideReady ? 'cursor-pointer' : 'cursor-default'
+                    }`}
+                  >
+                    <span
+                      className={`text-[9px] font-extrabold tracking-wider uppercase hud-text-shadow ${
+                        hud.broadsideReady ? 'text-[#FDE047]' : 'text-[#FED7AA]/90'
+                      }`}
+                    >
+                      {hud.broadsideReady ? 'Blast [E]' : 'Blast'}
+                    </span>
+                    <div className="w-14 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
+                      <div
+                        className="h-full transition-transform duration-100 origin-left rounded-full"
+                        style={{
+                          transform: `scaleX(${broadPct})`,
+                          backgroundColor: hud.broadsideReady ? '#FDE047' : '#FB923C',
+                        }}
+                      />
+                    </div>
+                  </button>
+                </div>
+              </div>
+              <PowerUpStrip items={hud.activePowerUps} />
+              {hud.slowedRatio > 0.02 && (
+                <div
+                  className="px-2 py-1 rounded-md bg-[#0B2A35]/90 border border-[#162932] shadow-[0_2px_0_#162932] min-w-[74px]"
+                  data-testid="slowed-indicator"
+                >
+                  <div className="text-[10px] font-extrabold tracking-wider uppercase text-[#86EFAC] leading-none">
+                    {hud.worldId === 'arctic' ? 'Chilled' : 'Slowed'}
+                  </div>
+                  <div className="mt-1 w-full h-1 rounded-full bg-[#061820] overflow-hidden">
                     <div
-                      className="h-full transition-transform duration-75 origin-left rounded-full"
+                      className="h-full origin-left transition-transform duration-75"
                       style={{
-                        transform: `scaleX(${hud.dashReadyRatio})`,
-                        backgroundColor: dashReady ? '#F0B446' : '#7DD3CE',
+                        transform: `scaleX(${hud.slowedRatio})`,
+                        backgroundColor: hud.worldId === 'arctic' ? '#38BDF8' : '#4ADE80',
                       }}
                     />
                   </div>
                 </div>
-              </div>
-              <PowerUpStrip items={hud.activePowerUps} />
+              )}
             </div>
 
             <div className="flex justify-center">
@@ -638,12 +723,24 @@ export function GameHud({
                   burstSeq={hud.comboBurstSeq}
                 />
               )}
-              <div className="text-[11px] sm:text-xs font-extrabold tracking-wider uppercase text-[#EDF9F8]/95 hud-text-shadow tabular-nums">
-                {hud.enemiesRemaining > 0
-                  ? `${hud.enemiesRemaining} Left`
-                  : hud.worldId === 'swamp'
-                    ? 'Bayou Clear'
-                    : 'Cove Clear'}
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs font-extrabold tracking-wider uppercase text-[#EDF9F8]/95 hud-text-shadow tabular-nums">
+                <span>
+                  {hud.enemiesRemaining > 0
+                    ? `${hud.enemiesRemaining} Left`
+                    : hud.worldId === 'arctic'
+                      ? 'Glacier Clear'
+                      : hud.worldId === 'swamp'
+                        ? 'Bayou Clear'
+                        : 'Cove Clear'}
+                </span>
+                {hud.totalBlessings > 0 && (
+                  <span
+                    className="text-[#FDE68A]"
+                    data-testid="hud-blessings-count"
+                  >
+                    · {hud.totalBlessings} {hud.totalBlessings === 1 ? 'Upgrade' : 'Upgrades'}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -652,33 +749,51 @@ export function GameHud({
             <BossBar hud={hud} />
           </div>
 
-          {/* Dedicated Touch Dash Button for Phones & Tablets */}
+          {/* Dedicated Touch Action Buttons (Broadside + Dash) for Phones & Tablets */}
           {hud.phase === 'playing' && (
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="touch-dash-btn"
-              aria-label="Dash"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                onTouchDash();
-              }}
-              className={`hidden max-lg:flex [@media(pointer:coarse)]:flex pointer-events-auto relative w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-[3px] border-[#162932] shadow-[0_4px_0_#162932] flex-col items-center justify-center font-extrabold text-[11px] sm:text-xs tracking-wider uppercase transition-transform active:translate-y-0.5 select-none overflow-hidden cursor-pointer shrink-0 ${
-                dashReady
-                  ? 'bg-[#F0B446] text-[#14252E]'
-                  : 'bg-[#0E3F50]/85 text-[#D8F3F0]/80'
-              }`}
-            >
-              {!dashReady && (
-                <div
-                  className="absolute inset-x-0 bottom-0 bg-[#7DD3CE]/35 transition-all duration-75"
-                  style={{ height: `${Math.round(hud.dashReadyRatio * 100)}%` }}
-                  aria-hidden="true"
-                />
+            <div className="hidden max-lg:flex [@media(pointer:coarse)]:flex items-end gap-2 pointer-events-none shrink-0">
+              {hud.broadsideReady && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="touch-broadside-btn"
+                  aria-label="Fire Broadside Barrage"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onTriggerBroadside();
+                  }}
+                  className="pointer-events-auto relative w-14 h-14 sm:w-[60px] sm:h-[60px] rounded-full border-[3px] border-[#162932] shadow-[0_4px_0_#162932] flex flex-col items-center justify-center font-extrabold text-[10px] tracking-wider uppercase bg-[#FDE047] text-[#14252E] active:translate-y-0.5 select-none cursor-pointer shrink-0"
+                >
+                  Blast
+                </button>
               )}
-              <span className="relative z-10">Dash</span>
-            </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="touch-dash-btn"
+                aria-label="Dash"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onTouchDash();
+                }}
+                className={`pointer-events-auto relative w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-full border-[3px] border-[#162932] shadow-[0_4px_0_#162932] flex flex-col items-center justify-center font-extrabold text-[11px] sm:text-xs tracking-wider uppercase transition-transform active:translate-y-0.5 select-none overflow-hidden cursor-pointer shrink-0 ${
+                  dashReady
+                    ? 'bg-[#F0B446] text-[#14252E]'
+                    : 'bg-[#0E3F50]/85 text-[#D8F3F0]/80'
+                }`}
+              >
+                {!dashReady && (
+                  <div
+                    className="absolute inset-x-0 bottom-0 bg-[#7DD3CE]/35 transition-all duration-75"
+                    style={{ height: `${Math.round(hud.dashReadyRatio * 100)}%` }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="relative z-10">Dash</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
