@@ -1,22 +1,33 @@
+import { MEDAL_DEFS } from '../game/achievements';
+import { getTranslations, Locale } from '../game/i18n';
 import { WorldId } from '../game/types';
 
 interface TitleOverlayProps {
   worldId: WorldId;
+  locale: Locale;
   bestScore: number;
   bestWave: number;
+  medalsUnlockedCount: number;
   onSelectWorld: (id: WorldId) => void;
+  onToggleLocale: () => void;
   onOpenCosmetics: () => void;
+  onOpenLog: () => void;
   onStart: (startWave?: number) => void;
 }
 
 export function TitleOverlay({
   worldId,
+  locale,
   bestScore,
   bestWave,
+  medalsUnlockedCount,
   onSelectWorld,
+  onToggleLocale,
   onOpenCosmetics,
+  onOpenLog,
   onStart,
 }: TitleOverlayProps) {
+  const t = getTranslations(locale);
   const swampUnlocked = bestWave >= 11;
   const arcticUnlocked = bestWave >= 21;
   const isArctic = worldId === 'arctic' && arcticUnlocked;
@@ -46,22 +57,37 @@ export function TitleOverlay({
           }}
         />
 
-        <div className="flex items-start justify-between shrink-0 min-h-4">
+        <div className="flex items-start justify-between shrink-0 min-h-4 gap-3">
           {bestScore > 0 ? (
             <div className="text-xs sm:text-sm font-semibold tracking-wide text-[#F0FAF9] hud-text-shadow tabular-nums">
-              Best {bestScore.toLocaleString()}
+              {t.best} {bestScore.toLocaleString()}
               <span className="mx-2" style={{ color: accent }} aria-hidden="true">
                 ·
               </span>
-              Wave {bestWave}
+              {t.wave} {bestWave}
             </div>
           ) : (
             <div />
           )}
+
+          <button
+            type="button"
+            data-testid="locale-toggle-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleLocale();
+            }}
+            aria-label={`Switch language (${locale === 'en' ? 'Turkish' : 'English'})`}
+            className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-md border-2 border-[#1B313B] bg-[#0B2A35]/90 hover:bg-[#134254] text-[11px] font-extrabold tracking-wider text-[#F6FBF9] shadow-[0_2px_0_#1B313B] cursor-pointer"
+          >
+            <span className={locale === 'en' ? 'text-[#F0B446]' : 'text-[#F6FBF9]/55'}>EN</span>
+            <span className="text-[#F6FBF9]/35">/</span>
+            <span className={locale === 'tr' ? 'text-[#F0B446]' : 'text-[#F6FBF9]/55'}>TR</span>
+          </button>
         </div>
 
         {/* Portrait splits crest above the arena and controls below it; landscape bundles them left-center inside the harbor */}
-        <div className="contents landscape:block landscape:max-w-lg landscape:w-auto landscape:self-start landscape:text-left landscape:my-auto landscape:pl-4 lg:landscape:pl-8">
+        <div className="contents landscape:block landscape:max-w-xl landscape:w-auto landscape:self-start landscape:text-left landscape:my-auto landscape:pl-4 lg:landscape:pl-8">
           <div className="mt-2 sm:mt-4 mb-auto landscape:mt-0 landscape:mb-0 text-center landscape:text-left">
             <div className="mb-1 sm:mb-2 flex justify-center landscape:justify-start">
               <svg
@@ -120,11 +146,7 @@ export function TitleOverlay({
             </div>
 
             <p className="text-[13px] sm:text-[15px] landscape:text-[13px] md:landscape:text-[15px] text-[#EBF9F8] leading-snug sm:leading-relaxed max-w-[32ch] sm:max-w-[38ch] mx-auto landscape:mx-0 landscape:mb-3 md:landscape:mb-4 hud-text-shadow">
-              {isArctic
-                ? 'Brave the Antarctic Drift, outrun Apex Orcas, Leopard Seals, and charging Walruses, and topple King Nanook.'
-                : isSwamp
-                  ? 'Dodge venomous vipers and bayou gators, silence Voodoo Skiffs, and face King Snapjaw.'
-                  : 'Sail your sloop past pirate raiders and twin-flintlock brigs, then conquer Captain Ironbeard.'}
+              {isArctic ? t.worldDescArctic : isSwamp ? t.worldDescSwamp : t.worldDescCove}
             </p>
           </div>
 
@@ -206,13 +228,13 @@ export function TitleOverlay({
 
             <div className="text-[11px] font-semibold tracking-wide text-[#FDE68A]/95 hud-text-shadow mb-3 landscape:mb-3 md:landscape:mb-4">
               {arcticUnlocked
-                ? 'All 3 worlds unlocked'
+                ? t.allWorldsUnlocked
                 : swampUnlocked
-                  ? 'Beat Wave 20 boss to unlock Antarctic Drift'
-                  : 'Beat Wave 10 boss to unlock Bayou Swamp'}
+                  ? t.unlockArcticHint
+                  : t.unlockSwampHint}
             </div>
 
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center landscape:justify-start gap-2.5">
+            <div className="pointer-events-auto flex flex-wrap landscape:flex-nowrap items-center justify-center landscape:justify-start gap-2.5">
               <button
                 type="button"
                 data-start="true"
@@ -220,7 +242,7 @@ export function TitleOverlay({
                   e.currentTarget.blur();
                   onStart(isArctic ? 21 : isSwamp ? 11 : 1);
                 }}
-                className={`inline-flex items-center justify-center gap-2.5 min-w-[148px] px-7 py-3 sm:py-3.5 text-base font-bold text-[#14252E] ${
+                className={`inline-flex items-center justify-center gap-2.5 min-w-[140px] px-7 py-3 sm:py-3.5 text-base font-bold text-[#14252E] ${
                   isArctic
                     ? 'bg-[#38BDF8] hover:bg-[#7DD3FC]'
                     : isSwamp
@@ -231,7 +253,7 @@ export function TitleOverlay({
                 <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
                   <path d="M6 4l15 8-15 8V4z" />
                 </svg>
-                <span>Play</span>
+                <span>{t.play}</span>
               </button>
 
               <button
@@ -241,14 +263,32 @@ export function TitleOverlay({
                   e.currentTarget.blur();
                   onOpenCosmetics();
                 }}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 sm:py-3.5 text-sm sm:text-base font-bold text-[#F6FBF9] bg-[#0B2A35]/92 hover:bg-[#134254] active:translate-y-0.5 rounded-lg border-2 border-[#1B313B] shadow-[0_4px_0_#1B313B] transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-3 sm:py-3.5 text-sm sm:text-base font-bold text-[#F6FBF9] bg-[#0B2A35]/92 hover:bg-[#134254] active:translate-y-0.5 rounded-lg border-2 border-[#1B313B] shadow-[0_4px_0_#1B313B] transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M12 3L4 17h16L12 3z" />
                   <path d="M12 3v14" />
                   <path d="M2 20h20" />
                 </svg>
-                <span>Shipyard</span>
+                <span>{t.shipyard}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="open-log-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenLog();
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-3 sm:py-3.5 text-sm sm:text-base font-bold text-[#F6FBF9] bg-[#0B2A35]/92 hover:bg-[#134254] active:translate-y-0.5 rounded-lg border-2 border-[#1B313B] shadow-[0_4px_0_#1B313B] transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <svg viewBox="0 0 24 24" className="w-4 h-4 fill-[#F0B446]" aria-hidden="true">
+                  <path d="M12 2l2.6 6.4L21 10l-5 4.4L17.4 21 12 17.4 6.6 21 8 14.4 3 10l6.4-1.6L12 2z" />
+                </svg>
+                <span>{t.log}</span>
+                <span className="text-[11px] font-extrabold text-[#FDE68A] tabular-nums">
+                  {medalsUnlockedCount}/{MEDAL_DEFS.length}
+                </span>
               </button>
             </div>
           </div>
@@ -256,19 +296,19 @@ export function TitleOverlay({
 
         {/* Responsive control hint: touch hint on mobile/tablet/coarse pointers, keyboard on desktop */}
         <div className="shrink-0 text-[11px] sm:text-xs md:text-[13px] font-semibold text-[#EDF9F8] hud-text-shadow flex flex-wrap items-center justify-center landscape:justify-start landscape:pl-4 lg:landscape:pl-8 gap-x-2.5 gap-y-1">
-          <span className="xl:hidden [@media(pointer:coarse)]:inline">Drag to Sail &amp; Auto-Fire</span>
+          <span className="xl:hidden [@media(pointer:coarse)]:inline">{t.hintTouchDrag}</span>
           <span aria-hidden="true" className="text-[#F0B446] xl:hidden [@media(pointer:coarse)]:inline">·</span>
-          <span className="xl:hidden [@media(pointer:coarse)]:inline">Tap Dash to Splash</span>
+          <span className="xl:hidden [@media(pointer:coarse)]:inline">{t.hintTouchDash}</span>
 
-          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">WASD / Arrows Move</span>
+          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">{t.hintMove}</span>
           <span aria-hidden="true" className="text-[#F0B446] hidden xl:inline [@media(pointer:coarse)]:hidden">·</span>
-          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">Space Dash</span>
+          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">{t.hintDash}</span>
           <span aria-hidden="true" className="text-[#F0B446] hidden xl:inline [@media(pointer:coarse)]:hidden">·</span>
-          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">Click / F Fire</span>
+          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">{t.hintFire}</span>
           <span aria-hidden="true" className="text-[#F0B446] hidden xl:inline [@media(pointer:coarse)]:hidden">·</span>
-          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">E Blast</span>
+          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">{t.hintBlast}</span>
           <span aria-hidden="true" className="text-[#F0B446] hidden xl:inline [@media(pointer:coarse)]:hidden">·</span>
-          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">P Pause</span>
+          <span className="hidden xl:inline [@media(pointer:coarse)]:hidden">{t.hintPause}</span>
         </div>
       </div>
     </div>

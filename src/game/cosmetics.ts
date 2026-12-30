@@ -1,10 +1,11 @@
+import { MedalId } from './achievements';
 import { WorldId } from './types';
 
-export type HullSkinId = 'mahogany' | 'crimson' | 'obsidian' | 'jade' | 'frost' | 'gilded';
-export type SailSkinId = 'azure' | 'ember' | 'skull' | 'bayou' | 'aurora';
+export type HullSkinId = 'mahogany' | 'crimson' | 'obsidian' | 'jade' | 'frost' | 'gilded' | 'sovereign';
+export type SailSkinId = 'azure' | 'ember' | 'skull' | 'bayou' | 'aurora' | 'kraken';
 export type PennantSkinId = 'crimson' | 'gold' | 'emerald' | 'ice';
 export type TrimSkinId = 'brass' | 'silver' | 'coral' | 'cyan';
-export type WakeSkinId = 'foam' | 'gold' | 'venom' | 'aurora';
+export type WakeSkinId = 'foam' | 'gold' | 'venom' | 'aurora' | 'prismatic';
 
 export interface BoatCosmetics {
   hull: HullSkinId;
@@ -17,6 +18,7 @@ export interface BoatCosmetics {
 export interface CosmeticProgress {
   bestScore: number;
   bestWave: number;
+  unlockedMedals?: MedalId[];
 }
 
 export interface CosmeticOptionBase {
@@ -25,6 +27,7 @@ export interface CosmeticOptionBase {
   accent: string;
   minScore?: number;
   minWave?: number;
+  requiredMedal?: MedalId;
   unlockHint?: string;
 }
 
@@ -132,6 +135,17 @@ export const HULL_OPTIONS: HullOption[] = [
     minScore: 10000,
     unlockHint: '10,000 pts',
   },
+  {
+    id: 'sovereign',
+    label: 'Sovereign',
+    swatch: '#4C1D95',
+    accent: '#FDE047',
+    outline: '#1E1B4B',
+    gunwale: '#5B21B6',
+    deck: '#C084FC',
+    requiredMedal: 's_rank',
+    unlockHint: 'Earn S-Rank Medal',
+  },
 ];
 
 export const SAIL_OPTIONS: SailOption[] = [
@@ -186,6 +200,17 @@ export const SAIL_OPTIONS: SailOption[] = [
     emblem: 'star',
     minWave: 21,
     unlockHint: 'Unlock Antarctic Drift',
+  },
+  {
+    id: 'kraken',
+    label: 'Kraken Crest',
+    swatch: '#450A0A',
+    accent: '#FB7185',
+    base: '#450A0A',
+    stripe: '#FB7185',
+    emblem: 'cross',
+    requiredMedal: 'ironbeard_bane',
+    unlockHint: 'Beat Wave 10 Boss',
   },
 ];
 
@@ -306,6 +331,17 @@ export const WAKE_OPTIONS: WakeOption[] = [
     minWave: 21,
     unlockHint: 'Unlock Antarctic Drift',
   },
+  {
+    id: 'prismatic',
+    label: 'Prismatic',
+    swatch: '#EC4899',
+    accent: '#67E8F9',
+    foam: '#FDF2F8',
+    droplet: '#F472B6',
+    spark: '#38BDF8',
+    requiredMedal: 'chain_master',
+    unlockHint: 'Reach 8x Combo',
+  },
 ];
 
 export function isCosmeticUnlocked(
@@ -314,10 +350,65 @@ export function isCosmeticUnlocked(
 ): boolean {
   const hasScoreReq = typeof option.minScore === 'number';
   const hasWaveReq = typeof option.minWave === 'number';
-  if (!hasScoreReq && !hasWaveReq) return true;
+  const hasMedalReq = typeof option.requiredMedal === 'string';
+  if (!hasScoreReq && !hasWaveReq && !hasMedalReq) return true;
   if (hasScoreReq && progress.bestScore >= (option.minScore ?? 0)) return true;
   if (hasWaveReq && progress.bestWave >= (option.minWave ?? 1)) return true;
+  if (hasMedalReq && progress.unlockedMedals?.includes(option.requiredMedal!)) return true;
   return false;
+}
+
+export function getCosmeticUnlockProgress(
+  option: CosmeticOptionBase,
+  progress: CosmeticProgress
+): { ratio: number; text: string } | null {
+  if (isCosmeticUnlocked(option, progress)) return null;
+  if (typeof option.minScore === 'number' && option.minScore > 0) {
+    const ratio = Math.min(1, progress.bestScore / option.minScore);
+    return {
+      ratio,
+      text: `${progress.bestScore.toLocaleString()} / ${option.minScore.toLocaleString()}`,
+    };
+  }
+  if (typeof option.minWave === 'number' && option.minWave > 1) {
+    const ratio = Math.min(1, progress.bestWave / option.minWave);
+    return {
+      ratio,
+      text: `Wave ${progress.bestWave} / ${option.minWave}`,
+    };
+  }
+  if (option.requiredMedal) {
+    return { ratio: 0, text: option.unlockHint ?? 'Medal' };
+  }
+  return null;
+}
+
+export function getNextUnlockGoal(progress: CosmeticProgress): {
+  label: string;
+  hint: string;
+  ratio: number;
+} | null {
+  const all: CosmeticOptionBase[] = [
+    ...SAIL_OPTIONS,
+    ...HULL_OPTIONS,
+    ...TRIM_OPTIONS,
+    ...WAKE_OPTIONS,
+    ...PENNANT_OPTIONS,
+  ];
+  let best: { label: string; hint: string; ratio: number } | null = null;
+  for (const item of all) {
+    if (isCosmeticUnlocked(item, progress)) continue;
+    const prog = getCosmeticUnlockProgress(item, progress);
+    if (!prog) continue;
+    if (!best || prog.ratio > best.ratio) {
+      best = {
+        label: item.label,
+        hint: item.unlockHint ?? prog.text,
+        ratio: prog.ratio,
+      };
+    }
+  }
+  return best;
 }
 
 export function getHullOption(id: HullSkinId): HullOption {

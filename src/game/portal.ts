@@ -10,6 +10,7 @@
  * Falls back silently to standalone / localStorage on itch.io, Newgrounds, or direct web hosting.
  */
 
+import { MetaProgress } from './achievements';
 import { BoatCosmetics } from './cosmetics';
 
 export type PortalKind =
@@ -29,6 +30,7 @@ export interface PortalSaveData {
   bestScore: number;
   bestWave: number;
   cosmetics?: BoatCosmetics;
+  meta?: MetaProgress;
 }
 
 interface YtGameGlobal {
@@ -424,6 +426,9 @@ export class PortalBridge {
     };
     if (data.cosmetics) {
       payload.cosmetics = data.cosmetics;
+    }
+    if (data.meta) {
+      payload.meta = data.meta;
     }
     const serialized = JSON.stringify(payload);
     try {

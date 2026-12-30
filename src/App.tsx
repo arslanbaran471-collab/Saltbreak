@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { BoatCosmeticsModal } from './components/BoatCosmeticsModal';
+import { CaptainsLogModal } from './components/CaptainsLogModal';
 import { GameHud } from './components/GameHud';
 import { GameOverModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
 import { UpgradeDraftModal } from './components/UpgradeDraftModal';
+import { createEmptyMetaProgress } from './game/achievements';
 import { BoatCosmetics, DEFAULT_COSMETICS } from './game/cosmetics';
 import { GameEngine } from './game/engine';
 import { HarborRenderer } from './game/renderer';
@@ -24,6 +26,7 @@ export default function App() {
 
   const [cosmetics, setCosmetics] = useState<BoatCosmetics>({ ...DEFAULT_COSMETICS });
   const [cosmeticsOpen, setCosmeticsOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
 
   const [hud, setHud] = useState<HudSnapshot>({
     phase: 'title',
@@ -44,6 +47,7 @@ export default function App() {
     broadsideReady: false,
     perfectDodges: 0,
     draftChoices: [],
+    draftRerollsLeft: 1,
     blessingRanks: createEmptyBlessings(),
     totalBlessings: 0,
     enemiesRemaining: 0,
@@ -58,9 +62,20 @@ export default function App() {
     musicVolume: 0.65,
     screenShakeEnabled: true,
     screenShakeIntensity: 1,
+    autoFire: false,
+    locale: 'en',
     runTimeSec: 0,
     enemiesDefeated: 0,
     beaconsCollected: 0,
+    propsTriggered: 0,
+    skiffsSunk: 0,
+    broadsidesFired: 0,
+    unlockedMedals: [],
+    newMedalsThisRun: [],
+    medalToast: null,
+    topRuns: [],
+    lifetime: createEmptyMetaProgress().lifetime,
+    runRank: null,
     isNewBest: false,
     damageFlash: 0,
     canReviveWithAd: false,
@@ -148,6 +163,8 @@ export default function App() {
         } else if (code === 'Digit3' || code === 'Numpad3') {
           const c = engine.draftChoices[2];
           if (c) engine.selectBlessing(c.id);
+        } else if (code === 'KeyR') {
+          engine.rerollDraft();
         }
         return;
       }
@@ -292,7 +309,7 @@ export default function App() {
     document.addEventListener('visibilitychange', onBlurOrHide);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onTouchMove);
+    window.addEventListener('pointermove', onTouchMove);
     canvas.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
@@ -324,7 +341,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onBlurOrHide);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onTouchMove);
+      window.removeEventListener('pointermove', onTouchMove);
       canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -342,8 +359,17 @@ export default function App() {
             ? 11
             : 1;
     setCosmeticsOpen(false);
+    setLogOpen(false);
     engineRef.current?.startGame(wave);
     canvasRef.current?.focus();
+  };
+
+  const handleToggleAutoFire = () => {
+    engineRef.current?.toggleAutoFire();
+  };
+
+  const handleToggleLocale = () => {
+    engineRef.current?.toggleLocale();
   };
 
   const handleRetryWithAd = () => {
@@ -416,6 +442,10 @@ export default function App() {
     canvasRef.current?.focus();
   };
 
+  const handleRerollDraft = () => {
+    engineRef.current?.rerollDraft();
+  };
+
   return (
     <main
       className={`fixed inset-0 overflow-hidden ${
@@ -461,12 +491,20 @@ export default function App() {
       {hud.phase === 'title' && (
         <TitleOverlay
           worldId={hud.worldId}
+          locale={hud.locale}
           bestScore={hud.bestScore}
           bestWave={hud.bestWave}
+          medalsUnlockedCount={hud.unlockedMedals.length}
           onSelectWorld={handleSelectWorld}
+          onToggleLocale={handleToggleLocale}
           onOpenCosmetics={() => {
             if (engineRef.current) setCosmetics({ ...engineRef.current.cosmetics });
+            setLogOpen(false);
             setCosmeticsOpen(true);
+          }}
+          onOpenLog={() => {
+            setCosmeticsOpen(false);
+            setLogOpen(true);
           }}
           onStart={handleStart}
         />
@@ -475,11 +513,23 @@ export default function App() {
       {hud.phase === 'title' && cosmeticsOpen && (
         <BoatCosmeticsModal
           cosmetics={cosmetics}
+          locale={hud.locale}
           bestScore={hud.bestScore}
           bestWave={hud.bestWave}
+          unlockedMedals={hud.unlockedMedals}
           worldId={hud.worldId}
           onSelect={handleSelectCosmetic}
           onClose={() => setCosmeticsOpen(false)}
+        />
+      )}
+
+      {hud.phase === 'title' && logOpen && (
+        <CaptainsLogModal
+          locale={hud.locale}
+          unlockedMedals={hud.unlockedMedals}
+          topRuns={hud.topRuns}
+          lifetime={hud.lifetime}
+          onClose={() => setLogOpen(false)}
         />
       )}
 
@@ -497,9 +547,12 @@ export default function App() {
       {hud.draftChoices.length > 0 && (
         <UpgradeDraftModal
           wave={hud.wave}
+          locale={hud.locale}
           choices={hud.draftChoices}
+          rerollsLeft={hud.draftRerollsLeft}
           ranks={hud.blessingRanks}
           onSelect={handleSelectBlessing}
+          onReroll={handleRerollDraft}
         />
       )}
 
@@ -514,6 +567,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onToggleScreenShake={handleToggleScreenShake}
           onSetScreenShakeIntensity={handleSetScreenShakeIntensity}
+          onToggleAutoFire={handleToggleAutoFire}
+          onToggleLocale={handleToggleLocale}
         />
       )}
 

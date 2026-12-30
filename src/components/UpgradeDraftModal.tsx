@@ -1,10 +1,14 @@
+import { getTranslations, Locale } from '../game/i18n';
 import { BlessingDef, BlessingId, BlessingRanks } from '../game/upgrades';
 
 interface UpgradeDraftModalProps {
   wave: number;
+  locale: Locale;
   choices: BlessingDef[];
+  rerollsLeft: number;
   ranks: BlessingRanks;
   onSelect: (id: BlessingId) => void;
+  onReroll: () => void;
 }
 
 function BlessingIcon({ id, color }: { id: BlessingId; color: string }) {
@@ -48,6 +52,40 @@ function BlessingIcon({ id, color }: { id: BlessingId; color: string }) {
       </svg>
     );
   }
+  if (id === 'ramming_prow') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-7 h-7 fill-none" stroke={color} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 16L19 7l-4 10-4-3-7 2z" fill={color} opacity="0.3" />
+        <path d="M4 16L19 7l-4 10-4-3-7 2z" />
+      </svg>
+    );
+  }
+  if (id === 'chain_shot') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-7 h-7 fill-none" stroke={color} strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 17l6-10 4 8 6-9" />
+        <circle cx="4" cy="17" r="2" fill={color} stroke="none" />
+        <circle cx="20" cy="6" r="2" fill={color} stroke="none" />
+      </svg>
+    );
+  }
+  if (id === 'storm_wake') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-7 h-7 fill-none" stroke={color} strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="5" fill={color} opacity="0.3" />
+        <circle cx="12" cy="12" r="5" />
+        <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
+      </svg>
+    );
+  }
+  if (id === 'fleet_reload') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-7 h-7 fill-none" stroke={color} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M13 3L4 14h7l-1 7 9-11h-7l1-7z" fill={color} opacity="0.3" />
+        <path d="M13 3L4 14h7l-1 7 9-11h-7l1-7z" />
+      </svg>
+    );
+  }
   return (
     <svg viewBox="0 0 24 24" className="w-7 h-7 fill-none" stroke={color} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 4v7a6 6 0 0 0 12 0V4" />
@@ -58,10 +96,14 @@ function BlessingIcon({ id, color }: { id: BlessingId; color: string }) {
 
 export function UpgradeDraftModal({
   wave,
+  locale,
   choices,
+  rerollsLeft,
   ranks,
   onSelect,
+  onReroll,
 }: UpgradeDraftModalProps) {
+  const t = getTranslations(locale);
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center p-4"
@@ -73,22 +115,25 @@ export function UpgradeDraftModal({
     >
       <div className="w-full max-w-2xl rounded-2xl bg-[#EFECE3] text-[#182B33] border-[3px] border-[#182B33] shadow-[0_10px_0_#182B33] p-5 sm:p-6 text-center max-h-[94vh] overflow-y-auto">
         <div className="text-[11px] font-extrabold tracking-[0.16em] uppercase text-[#C48216]">
-          Wave {wave} Cleared
+          {t.wave} {wave} {t.waveCleared}
         </div>
         <h2
           id="draft-title"
           className="mt-1 font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#14252E]"
         >
-          Captain&apos;s Blessing
+          {t.captainsBlessing}
         </h2>
         <p className="mt-1 text-xs sm:text-sm font-medium text-[#4B616A]">
-          Choose one upgrade for your sloop (keys 1–3)
+          {t.chooseUpgradeHint}
         </p>
 
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
           {choices.map((def, idx) => {
             const current = ranks[def.id] ?? 0;
             const next = Math.min(def.maxRank, current + 1);
+            const title = locale === 'tr' ? def.nameTr : def.name;
+            const tagline = locale === 'tr' ? def.taglineTr : def.tagline;
+            const stat = locale === 'tr' ? def.statLabelTr : def.statLabel;
             return (
               <button
                 key={def.id}
@@ -111,27 +156,56 @@ export function UpgradeDraftModal({
                   </div>
 
                   <div className="mt-3 text-base font-extrabold text-[#14252E] leading-tight">
-                    {def.name}
+                    {title}
                   </div>
                   <p className="mt-1 text-xs text-[#4B616A] leading-snug">
-                    {def.tagline}
+                    {tagline}
                   </p>
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-[#182B33]/10 flex items-center justify-between gap-2">
                   <span
                     className="text-[11px] font-extrabold uppercase tracking-wide"
-                    style={{ color: def.accent === '#F0B446' ? '#B47610' : def.accent === '#A3E635' ? '#4D7C0F' : def.accent }}
+                    style={{
+                      color:
+                        def.accent === '#F0B446' || def.accent === '#FACC15'
+                          ? '#B47610'
+                          : def.accent === '#A3E635'
+                            ? '#4D7C0F'
+                            : def.accent,
+                    }}
                   >
-                    {def.statLabel}
+                    {stat}
                   </span>
                   <span className="text-[10px] font-bold text-[#5A7078] tabular-nums whitespace-nowrap">
-                    Lv {next}/{def.maxRank}
+                    {t.rankLabel} {next}/{def.maxRank}
                   </span>
                 </div>
               </button>
             );
           })}
+        </div>
+
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            disabled={rerollsLeft <= 0}
+            data-testid="blessing-reroll-btn"
+            onClick={onReroll}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border-2 text-xs font-extrabold tracking-wide transition-all ${
+              rerollsLeft > 0
+                ? 'bg-[#FFFFFF] hover:bg-[#FFFBF0] text-[#14252E] border-[#182B33] shadow-[0_3px_0_#182B33] active:translate-y-0.5 cursor-pointer'
+                : 'bg-[#E5E0D3] text-[#7B8B90] border-[#182B33]/30 opacity-70 cursor-not-allowed'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-none stroke-current" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+            <span>
+              {t.reroll} ({rerollsLeft} {t.rerollsLeft})
+            </span>
+          </button>
         </div>
       </div>
     </div>

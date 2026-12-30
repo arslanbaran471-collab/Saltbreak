@@ -1,13 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  compareGrades,
+  createEmptyMetaProgress,
+  evaluateRunMedals,
+  getRunRank,
+  MEDAL_DEFS,
+  mergeMetaProgress,
+  parseMetaJson,
+  recordTopRun,
+} from './achievements';
 import { clampVolume, SoundEffects } from './audio';
 import {
   DEFAULT_COSMETICS,
+  getCosmeticUnlockProgress,
+  getNextUnlockGoal,
   HULL_OPTIONS,
   isCosmeticUnlocked,
   parseCosmeticsJson,
   sanitizeCosmetics,
 } from './cosmetics';
+import { detectDefaultLocale, getTranslations, parseLocale } from './i18n';
 import {
   canOfferRewardedRevive,
   detectPortal,
@@ -20,9 +33,15 @@ import {
 import {
   calculateRunGrade,
   createEmptyBlessings,
+  getBoltSpeedMult,
   getBroadsideChargeGain,
   getCritInterval,
+  getDashHitRadiusBonus,
+  getDashSmashDamage,
+  getFireCooldownMult,
   getPickupMagnetRadius,
+  getShotBounces,
+  getStormMineCount,
   getTotalBlessingCount,
   getVolleyOffsets,
   isDraftWave,
@@ -31,6 +50,7 @@ import {
 import {
   activatePowerUp,
   applyDamageToPlayer,
+  applyFreezeToEnemy,
   applySlowToPlayer,
   buildSpawnQueue,
   buildWaveConfig,
@@ -46,13 +66,18 @@ import {
   createWorld,
   DEFAULT_ARENA,
   ENEMY_SPECS,
+  getBomberBlastRadius,
   getComboArcPoint,
   getComboTier,
+  getEffectivePlayerMoveStats,
   getEnemyMaxHp,
   getPlayerMoveStats,
+  getSeaPropKindForWorld,
   getWorldDifficultyMult,
   getWorldForWave,
+  getWorldLocalWave,
   isBossWave,
+  isTreasureWave,
   isWorldUnlocked,
   pickPowerUpKind,
   pickSafeSpawnPosition,
@@ -60,6 +85,7 @@ import {
   POWERUP_DURATIONS,
   spawnEnemy,
   spawnPickup,
+  spawnSeaPropsForWave,
   tickPlayerPowerUps,
 } from './rules';
 
@@ -594,6 +620,118 @@ test('blessings draft, volley scaling, magnet radius, crit cadence, and run grad
   assert.equal(calculateRunGrade({ wave: 5, score: 3500, maxCombo: 4, perfectDodges: 1 }), 'B');
   assert.equal(calculateRunGrade({ wave: 10, score: 9000, maxCombo: 6, perfectDodges: 3 }), 'A');
   assert.equal(calculateRunGrade({ wave: 21, score: 18000, maxCombo: 8, perfectDodges: 6 }), 'S');
+});
+
+test('new blessings helpers scale ram damage, ricochet bounces, mines, and fire rate', () => {
+  assert.equal(getDashSmashDamage(0), 2);
+  assert.equal(getDashSmashDamage(2), 6);
+  assert.ok(getDashHitRadiusBonus(2) > getDashHitRadiusBonus(0));
+  assert.equal(getShotBounces(0), 0);
+  assert.equal(getShotBounces(3), 3);
+  assert.equal(getShotBounces(9), 3);
+  assert.equal(getStormMineCount(2), 2);
+  assert.ok(getFireCooldownMult(2) < getFireCooldownMult(0));
+  assert.ok(getBoltSpeedMult(2) > 1);
+
+  const world = createWorld();
+  const baseStats = getEffectivePlayerMoveStats(world.player, 0);
+  const galeStats = getEffectivePlayerMoveStats(world.player, 2);
+  assert.ok(galeStats.dashCooldown < baseStats.dashCooldown);
+  assert.ok(galeStats.maxSpeed > baseStats.maxSpeed);
+});
+
+test('sea props spawn safely per world, freeze scales on bosses, and treasure waves trigger cleanly', () => {
+  assert.equal(getSeaPropKindForWorld('cove'), 'keg');
+  assert.equal(getSeaPropKindForWorld('swamp'), 'venom_pod');
+  assert.equal(getSeaPropKindForWorld('arctic'), 'frost_crystal');
+  assert.equal(getBomberBlastRadius('swamp'), 104);
+  assert.equal(getBomberBlastRadius('cove'), 92);
+  assert.equal(isTreasureWave(4), true);
+  assert.equal(isTreasureWave(8), true);
+  assert.equal(isTreasureWave(14), true);
+  assert.equal(isTreasureWave(5), false);
+  assert.equal(getWorldLocalWave(11), 1);
+  assert.equal(getWorldLocalWave(20), 10);
+
+  const arcticWorld = createWorld(0, 21, 21);
+  const props = spawnSeaPropsForWave(arcticWorld, 3, () => 0.5);
+  assert.ok(props.length >= 1);
+  assert.equal(props[0].kind, 'frost_crystal');
+
+  const regular = spawnEnemy(arcticWorld, 'drifter', () => 0.2);
+  const boss = spawnEnemy(arcticWorld, 'boss_frost', () => 0.5);
+  applyFreezeToEnemy(regular, 2.0);
+  applyFreezeToEnemy(boss, 2.0);
+  assert.equal(regular.freezeTimer, 2.0);
+  assert.ok((boss.freezeTimer ?? 0) < (regular.freezeTimer ?? 0));
+});
+
+test('achievements evaluate medals, merge safely, rank top runs, and gate legendary cosmetics', () => {
+  const earned = evaluateRunMedals({
+    enemiesDefeated: 12,
+    maxCombo: 8,
+    perfectDodges: 5,
+    broadsidesFired: 3,
+    propsTriggered: 3,
+    untouchableWaves: 1,
+    pickupsCollected: 5,
+    skiffsSunk: 1,
+    wave: 21,
+    grade: 'S',
+  });
+  assert.ok(earned.includes('first_blood'));
+  assert.ok(earned.includes('chain_master'));
+  assert.ok(earned.includes('ghost_sails'));
+  assert.ok(earned.includes('broadside_cap'));
+  assert.ok(earned.includes('keg_chain'));
+  assert.ok(earned.includes('untouchable'));
+  assert.ok(earned.includes('crate_hoarder'));
+  assert.ok(earned.includes('treasure_hunter'));
+  assert.ok(earned.includes('ironbeard_bane'));
+  assert.ok(earned.includes('bayou_conqueror'));
+  assert.ok(earned.includes('s_rank'));
+  assert.equal(earned.includes('arctic_legend'), false);
+  assert.equal(MEDAL_DEFS.length, 12);
+
+  assert.equal(compareGrades('C', 'A'), 'A');
+  assert.equal(compareGrades('S', 'B'), 'S');
+
+  let top = recordTopRun([], { score: 1200, wave: 4, worldId: 'cove', grade: 'B', maxCombo: 3, timestamp: 1 });
+  top = recordTopRun(top, { score: 5000, wave: 9, worldId: 'cove', grade: 'A', maxCombo: 6, timestamp: 2 });
+  assert.equal(getRunRank(top, 5000), 1);
+  assert.equal(getRunRank(top, 1200), 2);
+
+  const m1 = createEmptyMetaProgress();
+  m1.unlockedMedals = ['first_blood'];
+  m1.lifetime.totalRuns = 2;
+  const m2 = parseMetaJson('{"unlockedMedals":["s_rank","invalid"],"lifetime":{"totalRuns":5,"bestGrade":"S"}}');
+  const merged = mergeMetaProgress(m1, m2);
+  assert.deepEqual(merged.unlockedMedals.sort(), ['first_blood', 's_rank']);
+  assert.equal(merged.lifetime.totalRuns, 5);
+  assert.equal(merged.lifetime.bestGrade, 'S');
+  assert.deepEqual(parseMetaJson('not-json'), createEmptyMetaProgress());
+
+  const sovereign = HULL_OPTIONS.find((h) => h.id === 'sovereign')!;
+  assert.equal(isCosmeticUnlocked(sovereign, { bestScore: 0, bestWave: 1, unlockedMedals: [] }), false);
+  assert.equal(isCosmeticUnlocked(sovereign, { bestScore: 0, bestWave: 1, unlockedMedals: ['s_rank'] }), true);
+
+  const prog = getCosmeticUnlockProgress(HULL_OPTIONS.find((h) => h.id === 'obsidian')!, { bestScore: 750, bestWave: 2 });
+  assert.ok(prog && prog.ratio > 0 && prog.ratio < 1);
+  const nextGoal = getNextUnlockGoal({ bestScore: 500, bestWave: 2 });
+  assert.ok(nextGoal && nextGoal.label.length > 0);
+});
+
+test('i18n supports EN/TR switching and safe locale detection', () => {
+  assert.equal(detectDefaultLocale('tr-TR'), 'tr');
+  assert.equal(detectDefaultLocale('en-US'), 'en');
+  assert.equal(detectDefaultLocale(undefined), 'en');
+  assert.equal(parseLocale('tr'), 'tr');
+  assert.equal(parseLocale('fr'), 'en');
+  assert.equal(getTranslations('en').play, 'Play');
+  assert.equal(getTranslations('tr').play, 'Oyna');
+  assert.ok(getTranslations('tr').captainsLog.length > 0);
+  assert.ok(getTranslations('tr').reroll.length > 0);
+  assert.ok(getTranslations('en').phase2.length > 0);
 });
 
 

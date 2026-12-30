@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { MedalId } from '../game/achievements';
 import {
   BoatCosmetics,
   CosmeticOptionBase,
   countUnlockedCosmetics,
+  getCosmeticUnlockProgress,
   getWakeOption,
   HULL_OPTIONS,
   isCosmeticUnlocked,
@@ -11,6 +13,7 @@ import {
   TRIM_OPTIONS,
   WAKE_OPTIONS,
 } from '../game/cosmetics';
+import { getTranslations, Locale } from '../game/i18n';
 import { drawBoatHullAndRig } from '../game/renderer';
 import { WorldId } from '../game/types';
 
@@ -18,8 +21,10 @@ type SlotKey = keyof BoatCosmetics;
 
 interface BoatCosmeticsModalProps {
   cosmetics: BoatCosmetics;
+  locale: Locale;
   bestScore: number;
   bestWave: number;
+  unlockedMedals: MedalId[];
   worldId: WorldId;
   onSelect: <K extends SlotKey>(slot: K, value: BoatCosmetics[K]) => void;
   onClose: () => void;
@@ -35,16 +40,23 @@ const SLOT_TABS: Array<{ key: SlotKey; label: string }> = [
 
 export function BoatCosmeticsModal({
   cosmetics,
+  locale,
   bestScore,
   bestWave,
+  unlockedMedals,
   worldId,
   onSelect,
   onClose,
 }: BoatCosmeticsModalProps) {
   const [slot, setSlot] = useState<SlotKey>('hull');
+  const [previewOverride, setPreviewOverride] = useState<Partial<BoatCosmetics> | null>(null);
   const previewRef = useRef<HTMLCanvasElement | null>(null);
-  const progress = { bestScore, bestWave };
+  const t = getTranslations(locale);
+  const progress = { bestScore, bestWave, unlockedMedals };
   const unlockedStats = countUnlockedCosmetics(progress);
+  const previewCosmetics: BoatCosmetics = previewOverride
+    ? { ...cosmetics, ...previewOverride }
+    : cosmetics;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -98,7 +110,7 @@ export function BoatCosmeticsModal({
 
       const cx = w * 0.54;
       const cy = h * 0.5 + Math.sin(t * 2.6) * 3;
-      const wakeSkin = getWakeOption(cosmetics.wake, worldId);
+      const wakeSkin = getWakeOption(previewCosmetics.wake, worldId);
 
       // Animated wake ribbons & sparkles behind the hull
       for (const side of [-1, 1]) {
@@ -148,7 +160,7 @@ export function BoatCosmeticsModal({
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(2.15, 2.15);
-      drawBoatHullAndRig(ctx, cosmetics, t, {
+      drawBoatHullAndRig(ctx, previewCosmetics, t, {
         drawTurret: true,
         aimAngle: Math.sin(t * 1.1) * 0.35,
       });
@@ -158,7 +170,7 @@ export function BoatCosmeticsModal({
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [cosmetics, worldId]);
+  }, [cosmetics, previewOverride, worldId]);
 
   const activeOptions: Array<CosmeticOptionBase & { id: string }> =
     slot === 'hull'
@@ -172,7 +184,8 @@ export function BoatCosmeticsModal({
             : WAKE_OPTIONS;
 
   const currentId = cosmetics[slot];
-  const selectedOpt = activeOptions.find((o) => o.id === currentId);
+  const previewSlotId = (previewOverride?.[slot] as string | undefined) ?? currentId;
+  const selectedOpt = activeOptions.find((o) => o.id === previewSlotId);
   const accent =
     worldId === 'arctic' ? '#38BDF8' : worldId === 'swamp' ? '#A3E635' : '#F0B446';
 
@@ -187,15 +200,15 @@ export function BoatCosmeticsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[400px] rounded-xl border-2 border-[#1B313B] bg-[#0B2A35] shadow-[0_8px_0_#061820] overflow-hidden text-[#F6FBF9]">
+      <div className="w-full max-w-[436px] rounded-xl border-2 border-[#1B313B] bg-[#0B2A35] shadow-[0_8px_0_#061820] overflow-hidden text-[#F6FBF9]">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#1B313B] bg-[#08212B]">
           <div>
             <h2 className="font-display text-lg font-extrabold tracking-tight leading-none">
-              Shipyard
+              {t.shipyard}
             </h2>
             <p className="text-[11px] font-semibold text-[#B9DFE0] mt-1 tabular-nums">
-              {unlockedStats.unlocked}/{unlockedStats.total} unlocked
+              {unlockedStats.unlocked}/{unlockedStats.total} {t.unlocked}
             </p>
           </div>
           <button
@@ -211,13 +224,18 @@ export function BoatCosmeticsModal({
         </div>
 
         {/* Live Animated Boat Preview */}
-        <div className="px-4 pt-3">
-          <div className="rounded-lg border-2 border-[#1B313B] overflow-hidden shadow-inner">
+        <div className="px-4 pt-3 relative">
+          <div className="rounded-lg border-2 border-[#1B313B] overflow-hidden shadow-inner relative">
             <canvas
               ref={previewRef}
               className="block w-full h-[136px]"
               aria-label="Live boat cosmetic preview"
             />
+            {previewOverride && (
+              <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-[#08212B]/90 border border-[#FDE68A]/50 text-[10px] font-bold text-[#FDE68A]">
+                {t.previewLocked}
+              </div>
+            )}
           </div>
         </div>
 
@@ -230,13 +248,16 @@ export function BoatCosmeticsModal({
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => setSlot(tab.key)}
+                  onClick={() => {
+                    setSlot(tab.key);
+                    setPreviewOverride(null);
+                  }}
                   className={`py-1.5 text-[11px] font-bold rounded-md transition-colors cursor-pointer ${
                     active ? 'text-[#14252E]' : 'text-[#D8F3F0]/80 hover:text-white'
                   }`}
                   style={active ? { backgroundColor: accent } : undefined}
                 >
-                  {tab.label}
+                  {t[tab.key]}
                 </button>
               );
             })}
@@ -244,27 +265,31 @@ export function BoatCosmeticsModal({
         </div>
 
         {/* Option Swatches */}
-        <div className="px-4 py-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <div className="px-4 py-3 grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[320px] overflow-y-auto nautical-scroll">
           {activeOptions.map((opt) => {
             const unlocked = isCosmeticUnlocked(opt, progress);
             const selected = opt.id === currentId;
+            const prog = !unlocked ? getCosmeticUnlockProgress(opt, progress) : null;
             return (
               <button
                 key={opt.id}
                 type="button"
-                disabled={!unlocked}
+                aria-disabled={!unlocked}
                 onClick={() => {
                   if (unlocked) {
+                    setPreviewOverride(null);
                     onSelect(slot, opt.id as BoatCosmetics[typeof slot]);
+                  } else {
+                    setPreviewOverride({ [slot]: opt.id });
                   }
                 }}
                 data-testid={`cosmetic-${slot}-${opt.id}`}
-                className={`relative flex flex-col items-start gap-1.5 p-2 rounded-lg border-2 text-left transition-colors ${
+                className={`relative flex flex-col items-start gap-1.5 p-2 rounded-lg border-2 text-left transition-colors cursor-pointer ${
                   selected
                     ? 'bg-[#124557] border-[#F0B446]'
                     : unlocked
-                      ? 'bg-[#08212B] border-[#1B313B] hover:border-[#3A6B7D] cursor-pointer'
-                      : 'bg-[#071B23] border-[#152831] opacity-60 cursor-not-allowed'
+                      ? 'bg-[#08212B] border-[#1B313B] hover:border-[#3A6B7D]'
+                      : 'bg-[#071B23] border-[#152831] hover:border-[#3B5160] opacity-75'
                 }`}
                 style={selected ? { borderColor: accent } : undefined}
               >
@@ -291,9 +316,19 @@ export function BoatCosmeticsModal({
                   {opt.label}
                 </span>
                 {!unlocked && opt.unlockHint && (
-                  <span className="text-[9px] font-semibold text-[#FDE68A]/90 leading-tight">
-                    {opt.unlockHint}
-                  </span>
+                  <div className="w-full space-y-0.5">
+                    <span className="text-[9px] font-semibold text-[#FDE68A]/90 leading-tight block">
+                      {prog && prog.ratio > 0 ? prog.text : opt.unlockHint}
+                    </span>
+                    {prog && prog.ratio > 0 && (
+                      <div className="w-full h-1 rounded-full bg-[#061820] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.round(prog.ratio * 100)}%`, backgroundColor: accent }}
+                        />
+                      </div>
+                    )}
+                  </div>
                 )}
               </button>
             );
@@ -301,9 +336,10 @@ export function BoatCosmeticsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-4 py-3 border-t border-[#1B313B] bg-[#08212B]">
+        <div className="flex items-center justify-between px-4 py-3 border-t border-[#1B313B] bg-[#08212B] gap-2">
           <span className="text-[11px] font-semibold text-[#B9DFE0] truncate">
             {selectedOpt?.label}
+            {previewOverride && selectedOpt?.unlockHint ? ` · ${selectedOpt.unlockHint}` : ''}
           </span>
           <button
             type="button"
@@ -311,7 +347,7 @@ export function BoatCosmeticsModal({
             className="px-5 py-1.5 rounded-lg border-2 border-[#1B313B] text-xs font-extrabold text-[#14252E] shadow-[0_2px_0_#1B313B] cursor-pointer"
             style={{ backgroundColor: accent }}
           >
-            Done
+            {t.done}
           </button>
         </div>
       </div>

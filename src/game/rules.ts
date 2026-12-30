@@ -6,6 +6,8 @@ import {
   Player,
   PowerUpKind,
   Projectile,
+  SeaProp,
+  SeaPropKind,
   WaveConfig,
   WorldId,
   WorldState,
@@ -56,6 +58,27 @@ export function isMiniBossWave(wave: number): boolean {
 export function isBossWave(wave: number): boolean {
   const w = Math.max(1, Math.floor(wave));
   return w % 10 === 0;
+}
+
+export function isTreasureWave(wave: number): boolean {
+  const w = Math.max(1, Math.floor(wave));
+  const mod = w % 10;
+  return mod === 4 || mod === 8;
+}
+
+export function getWorldLocalWave(wave: number): number {
+  const w = Math.max(1, Math.floor(wave));
+  return ((w - 1) % 10) + 1;
+}
+
+export function getSeaPropKindForWorld(worldId: WorldId): SeaPropKind {
+  if (worldId === 'swamp') return 'venom_pod';
+  if (worldId === 'arctic') return 'frost_crystal';
+  return 'keg';
+}
+
+export function getBomberBlastRadius(worldId: WorldId): number {
+  return worldId === 'swamp' ? 104 : 92;
 }
 
 export function isBossKind(
@@ -166,6 +189,35 @@ export function getPlayerMoveStats(player: Player): {
   };
 }
 
+export function getEffectivePlayerMoveStats(
+  player: Player,
+  galeRank = 0
+): {
+  accel: number;
+  maxSpeed: number;
+  dashSpeed: number;
+  dashCooldown: number;
+} {
+  const base = getPlayerMoveStats(player);
+  const rank = Math.max(0, galeRank);
+  return {
+    accel: base.accel * (1 + rank * 0.12),
+    maxSpeed: base.maxSpeed * (1 + rank * 0.12),
+    dashSpeed: base.dashSpeed * (1 + rank * 0.06),
+    dashCooldown: base.dashCooldown * Math.pow(0.86, rank),
+  };
+}
+
+export function applyFreezeToEnemy(enemy: Enemy, duration: number): boolean {
+  if (enemy.state === 'dying' || duration <= 0) return false;
+  const scale = isBossKind(enemy.kind) ? 0.42 : enemy.isMiniBoss ? 0.65 : 1;
+  const applied = duration * scale;
+  enemy.freezeTimer = Math.max(enemy.freezeTimer ?? 0, applied);
+  enemy.vx *= 0.25;
+  enemy.vy *= 0.25;
+  return true;
+}
+
 export const ENEMY_SPECS: Record<
   EnemyKind,
   {
@@ -256,6 +308,14 @@ export const ENEMY_SPECS: Record<
     score: 390,
     telegraphDuration: 0.44,
     attackCooldown: 1.62,
+  },
+  loot_skiff: {
+    radius: 22,
+    hp: 6,
+    speed: 148,
+    score: 800,
+    telegraphDuration: 0.3,
+    attackCooldown: 99,
   },
   boss_galleon: {
     radius: 44,
@@ -756,6 +816,9 @@ export function createWorld(bestScore = 0, bestWave = 1, startWave = 1): WorldSt
     projectiles: [],
     hazards: [],
     pickups: [],
+    seaProps: [],
+    pools: [],
+    mines: [],
     score: 0,
     bestScore,
     bestWave,
@@ -973,6 +1036,64 @@ export function spawnPickup(
   };
   world.pickups.push(pickup);
   return pickup;
+}
+
+export function spawnSeaPropsForWave(
+  world: WorldState,
+  count: number,
+  rand: () => number = Math.random
+): SeaProp[] {
+  const created: SeaProp[] = [];
+  const kind = getSeaPropKindForWorld(world.worldId);
+  const margin = world.arena.wallThickness + 92;
+  const minPlayerDist = 140;
+  const minPropDist = 155;
+  const targetCount = Math.max(0, Math.min(5, Math.floor(count)));
+
+  for (let i = 0; i < targetCount; i++) {
+    let bestX = margin + rand() * (world.arena.width - margin * 2);
+    let bestY = margin + rand() * (world.arena.height - margin * 2);
+    let placed = false;
+
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const cx = margin + rand() * (world.arena.width - margin * 2);
+      const cy = margin + rand() * (world.arena.height - margin * 2);
+      if (distanceSq(cx, cy, world.player.x, world.player.y) < minPlayerDist * minPlayerDist) {
+        continue;
+      }
+      let overlapsProp = false;
+      for (const existing of world.seaProps) {
+        if (distanceSq(cx, cy, existing.x, existing.y) < minPropDist * minPropDist) {
+          overlapsProp = true;
+          break;
+        }
+      }
+      if (!overlapsProp) {
+        bestX = cx;
+        bestY = cy;
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed && world.seaProps.length >= 2) continue;
+
+    const prop: SeaProp = {
+      id: world.nextId++,
+      kind,
+      x: bestX,
+      y: bestY,
+      radius: kind === 'keg' ? 16 : kind === 'venom_pod' ? 17 : 18,
+      hp: 2,
+      maxHp: 2,
+      bobPhase: rand() * Math.PI * 2,
+      hitFlashTimer: 0,
+      fuseTimer: 0,
+    };
+    world.seaProps.push(prop);
+    created.push(prop);
+  }
+  return created;
 }
 
 export function canTransition(from: WorldState['phase'], to: WorldState['phase']): boolean {

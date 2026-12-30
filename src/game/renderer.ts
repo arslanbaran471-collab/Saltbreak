@@ -8,9 +8,17 @@ import {
   getWakeOption,
 } from './cosmetics';
 import { GameEngine } from './engine';
-import { computeScreenShakeMagnitude, getComboTier, isBossKind, PLAYER_CONSTANTS } from './rules';
-import { getPickupMagnetRadius } from './upgrades';
-import { Enemy, HazardZone, Pickup, Player, WorldId } from './types';
+import {
+  computeScreenShakeMagnitude,
+  ENEMY_SPECS,
+  getBomberBlastRadius,
+  getComboTier,
+  getEffectivePlayerMoveStats,
+  isBossKind,
+  PLAYER_CONSTANTS,
+} from './rules';
+import { getPickupMagnetRadius, getVolleyOffsets } from './upgrades';
+import { ActivePool, Enemy, HazardZone, Pickup, Player, SeaProp, WaterMine, WorldId } from './types';
 
 /** Shared top-down boat sprite drawer used by both arena rendering and the drydock preview canvas. */
 export function drawBoatHullAndRig(
@@ -777,7 +785,7 @@ export class HarborRenderer {
     if (isPortrait) {
       const pScaleY = cssHeight / arena.height;
       if (w.phase === 'title') {
-        targetScale = Math.min(0.95, pScaleY * 0.56, Math.max(fitScale, cssWidth / 560));
+        targetScale = Math.min(0.86, pScaleY * 0.49, Math.max(fitScale, cssWidth / 620));
       } else {
         const cap = cssWidth >= 600 ? 0.98 : 1.02;
         targetScale = Math.min(cap, pScaleY * 0.72, Math.max(fitScale, cssWidth / 430));
@@ -900,10 +908,13 @@ export class HarborRenderer {
     ctx.drawImage(backdrop, 0, 0);
 
     this.drawAnimatedWaterDetails(ctx, w.worldId, arena.width, arena.height, arena.wallThickness, w.time);
+    this.drawPools(ctx, w.pools, w.time);
     this.drawCornerLanterns(ctx, w.worldId, arena.width, arena.height, arena.wallThickness, w.time);
     this.drawHazards(ctx, w.hazards, w.worldId, w.time, 'ground');
     this.drawParticles(ctx, engine, 'wake');
     this.drawDashAfterimages(ctx, engine);
+    this.drawMines(ctx, w.mines, w.time);
+    this.drawSeaProps(ctx, w.seaProps, w.time);
     // Subtle Tide Magnet tether line pulling nearby salvage toward the player
     if (w.phase === 'playing' && w.pickups.length > 0) {
       const magR = getPickupMagnetRadius(engine.blessingRanks.salvage_magnet);
@@ -941,7 +952,9 @@ export class HarborRenderer {
       w.time,
       w.combo,
       w.combo > 1 ? Math.max(0, Math.min(1, w.comboTimer / PLAYER_CONSTANTS.comboDuration)) : 0,
-      engine.broadsideCharge >= 100
+      engine.broadsideCharge >= 100,
+      getEffectivePlayerMoveStats(w.player, engine.blessingRanks.gale_sails).dashCooldown,
+      engine.blessingRanks.twin_cannon
     );
     // Crisp nautical pointer aim reticle during active mouse play
     if (w.phase === 'playing' && engine.input.pointerActive) {
@@ -1342,10 +1355,14 @@ export class HarborRenderer {
         const len = 290;
         const ex = e.x + Math.cos(e.angle) * len;
         const ey = e.y + Math.sin(e.angle) * len;
-        const spec = 0.56;
+        const spec = ENEMY_SPECS.gunner.telegraphDuration;
         const progress = 1 - Math.max(0, e.stateTimer / spec);
 
-        ctx.strokeStyle = `rgba(251, 146, 60, ${0.18 + progress * 0.34})`;
+        ctx.strokeStyle = isArctic
+          ? `rgba(103, 232, 249, ${0.2 + progress * 0.36})`
+          : worldId === 'swamp'
+            ? `rgba(163, 230, 53, ${0.2 + progress * 0.36})`
+            : `rgba(251, 146, 60, ${0.18 + progress * 0.34})`;
         ctx.lineWidth = 2.2;
         ctx.setLineDash([7, 7]);
         ctx.beginPath();
@@ -1399,8 +1416,8 @@ export class HarborRenderer {
       } else if (e.kind === 'bomber' && e.state === 'telegraph') {
         // Pulsing explosive fuse blast radius circle
         ctx.save();
-        const blastR = 96;
-        const progress = 1 - Math.max(0, e.stateTimer / 0.65);
+        const blastR = getBomberBlastRadius(worldId);
+        const progress = 1 - Math.max(0, e.stateTimer / ENEMY_SPECS.bomber.telegraphDuration);
         ctx.fillStyle = `rgba(249, 115, 22, ${0.14 + progress * 0.24})`;
         ctx.beginPath();
         ctx.arc(e.x, e.y, blastR, 0, Math.PI * 2);
@@ -1424,7 +1441,11 @@ export class HarborRenderer {
         // Wide 3-way fan sighting lines before heavy volley
         ctx.save();
         const len = 260;
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.34)';
+        ctx.strokeStyle = isArctic
+          ? 'rgba(103, 232, 249, 0.38)'
+          : worldId === 'swamp'
+            ? 'rgba(163, 230, 53, 0.36)'
+            : 'rgba(245, 158, 11, 0.34)';
         ctx.lineWidth = 2.2;
         ctx.setLineDash([8, 7]);
         for (const off of [-0.28, 0, 0.28]) {
@@ -1525,7 +1546,42 @@ export class HarborRenderer {
       ctx.fill();
 
       if (pk.kind === 'beacon') {
-        if (!isSwamp) {
+        if (worldId === 'arctic') {
+          // Polar Aurora Beacon Crystal
+          const glow = 0.28 + Math.sin(time * 5 + pk.bobPhase) * 0.12;
+          ctx.fillStyle = `rgba(103, 232, 249, ${glow})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, pk.radius + 10, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.rotate(time * 0.9 + pk.bobPhase);
+          ctx.fillStyle = '#082F49';
+          ctx.beginPath();
+          ctx.moveTo(0, -(pk.radius + 2));
+          ctx.lineTo(pk.radius * 0.78, 0);
+          ctx.lineTo(0, pk.radius + 2);
+          ctx.lineTo(-pk.radius * 0.78, 0);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#38BDF8';
+          ctx.beginPath();
+          ctx.moveTo(0, -(pk.radius - 1));
+          ctx.lineTo(pk.radius * 0.6, 0);
+          ctx.lineTo(0, pk.radius - 1);
+          ctx.lineTo(-pk.radius * 0.6, 0);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#E0F2FE';
+          ctx.beginPath();
+          ctx.moveTo(0, -(pk.radius - 4.5));
+          ctx.lineTo(pk.radius * 0.34, 0);
+          ctx.lineTo(0, pk.radius - 4.5);
+          ctx.lineTo(-pk.radius * 0.34, 0);
+          ctx.closePath();
+          ctx.fill();
+        } else if (!isSwamp) {
           // Floating pirate gold doubloon / treasure chest icon
           const glow = 0.25 + Math.sin(time * 4.5 + pk.bobPhase) * 0.1;
           ctx.fillStyle = `rgba(253, 224, 130, ${glow})`;
@@ -1801,7 +1857,9 @@ export class HarborRenderer {
 
       ctx.rotate(e.angle);
 
-      if (e.kind === 'boss_galleon') {
+      if (e.kind === 'loot_skiff') {
+        this.drawLootSkiff(ctx, e, flash, time);
+      } else if (e.kind === 'boss_galleon') {
         this.drawBossGalleon(ctx, e, flash, time);
       } else if (e.kind === 'boss_croc') {
         this.drawCrocodile(ctx, e, flash, time, true);
@@ -1865,6 +1923,333 @@ export class HarborRenderer {
         }
       }
 
+      ctx.restore();
+
+      // Frost crystal ice-block overlay when frozen!
+      if ((e.freezeTimer ?? 0) > 0 && e.state !== 'dying') {
+        ctx.save();
+        ctx.translate(e.x, e.y + bob);
+        ctx.fillStyle = 'rgba(103, 232, 249, 0.32)';
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 2.4;
+        const fr = e.radius * 1.12;
+        ctx.beginPath();
+        ctx.roundRect(-fr, -fr * 0.9, fr * 2, fr * 1.8, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-fr * 0.6, -fr * 0.5);
+        ctx.lineTo(-fr * 0.1, -fr * 0.72);
+        ctx.moveTo(fr * 0.3, fr * 0.6);
+        ctx.lineTo(fr * 0.68, fr * 0.25);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Crisp floating mini HP bar beneath damaged multi-HP enemies
+      if (e.state !== 'dying' && !isBossKind(e.kind) && e.hp < e.maxHp && e.maxHp >= 3) {
+        const bw = Math.max(26, e.radius * 1.45);
+        const bh = 4.5;
+        const bx = e.x - bw / 2;
+        const by = e.y + bob + e.radius + 9;
+        const ratio = Math.max(0, Math.min(1, e.hp / e.maxHp));
+        ctx.save();
+        ctx.fillStyle = 'rgba(7, 24, 32, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(bx - 1, by - 1, bw + 2, bh + 2, 3);
+        ctx.fill();
+        ctx.fillStyle =
+          e.kind === 'loot_skiff'
+            ? '#FDE047'
+            : e.isMiniBoss
+              ? '#FACC15'
+              : (e.freezeTimer ?? 0) > 0
+                ? '#38BDF8'
+                : '#EF4444';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, Math.max(2, bw * ratio), bh, 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawLootSkiff(
+    ctx: CanvasRenderingContext2D,
+    e: Enemy,
+    flash: boolean,
+    time: number
+  ): void {
+    const pulse = 1 + Math.sin(time * 8) * 0.08;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.radius * 1.28 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = flash ? '#FFFFFF' : '#451A03';
+    ctx.beginPath();
+    ctx.moveTo(26, 0);
+    ctx.quadraticCurveTo(8, 16, -20, 14);
+    ctx.lineTo(-22, -14);
+    ctx.quadraticCurveTo(8, -16, 26, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = flash ? '#FFFFFF' : '#D97706';
+    ctx.beginPath();
+    ctx.moveTo(22, 0);
+    ctx.quadraticCurveTo(7, 13, -17, 11);
+    ctx.lineTo(-19, -11);
+    ctx.quadraticCurveTo(7, -13, 22, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = flash ? '#FFFFFF' : '#FDE047';
+    ctx.beginPath();
+    ctx.ellipse(-2, 0, 12, 8.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const billow = 6 + Math.sin(time * 7) * 1.4;
+    ctx.fillStyle = flash ? '#FFFFFF' : '#FFFBEB';
+    ctx.strokeStyle = '#92400E';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(4, -15);
+    ctx.quadraticCurveTo(4 + billow + 8, 0, 4, 15);
+    ctx.quadraticCurveTo(2, 0, 4, -15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    if (!flash) {
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.moveTo(11, 0);
+      ctx.lineTo(8, -3.5);
+      ctx.lineTo(5, 0);
+      ctx.lineTo(8, 3.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  private drawPools(ctx: CanvasRenderingContext2D, pools: ActivePool[], time: number): void {
+    for (let i = 0; i < pools.length; i++) {
+      const pool = pools[i];
+      const fade = Math.min(1, pool.life / Math.min(1.0, pool.maxLife));
+      const pulse = 1 + Math.sin(time * 5 + pool.id) * 0.035;
+      ctx.save();
+      ctx.globalAlpha = fade * 0.85;
+      ctx.translate(pool.x, pool.y);
+      ctx.scale(pulse, pulse);
+
+      if (pool.kind === 'venom') {
+        ctx.fillStyle = 'rgba(132, 204, 22, 0.24)';
+        ctx.beginPath();
+        ctx.arc(0, 0, pool.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(190, 242, 100, 0.65)';
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([10, 6]);
+        ctx.rotate(time * 0.45);
+        ctx.beginPath();
+        ctx.arc(0, 0, pool.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (let b = 0; b < 4; b++) {
+          const ba = b * 1.57 + time * 0.8;
+          const br = pool.radius * (0.35 + ((b * 0.19) % 0.45));
+          const bp = (time * 1.4 + b * 0.4) % 1;
+          ctx.strokeStyle = `rgba(217, 249, 157, ${(1 - bp) * 0.7})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(Math.cos(ba) * br, Math.sin(ba) * br, 3 + bp * 9, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.beginPath();
+        ctx.arc(0, 0, pool.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        for (let p = 0; p < 8; p++) {
+          const a = (p * Math.PI) / 4 + time * 0.2;
+          const r = pool.radius * (p % 2 === 0 ? 1.02 : 0.88);
+          if (p === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawSeaProps(ctx: CanvasRenderingContext2D, props: SeaProp[], time: number): void {
+    for (let i = 0; i < props.length; i++) {
+      const prop = props[i];
+      const bob = Math.sin(prop.bobPhase) * 2.2;
+      const flash = prop.hitFlashTimer > 0;
+      ctx.save();
+      ctx.translate(prop.x, prop.y + bob);
+
+      const ringR = prop.radius + 4 + ((time * 12 + prop.id * 3) % 10);
+      const ringA = 1 - ((time * 12 + prop.id * 3) % 10) / 10;
+      ctx.strokeStyle =
+        prop.kind === 'keg'
+          ? `rgba(249, 115, 22, ${ringA * 0.5})`
+          : prop.kind === 'venom_pod'
+            ? `rgba(163, 230, 53, ${ringA * 0.52})`
+            : `rgba(103, 232, 249, ${ringA * 0.58})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(7, 26, 28, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(3, 5, prop.radius, prop.radius * 0.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (prop.kind === 'keg') {
+        // Sizzling curved powder fuse peeking from top-right of the barrel
+        ctx.strokeStyle = '#D6C7B2';
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(6, -prop.radius + 4);
+        ctx.quadraticCurveTo(13, -prop.radius - 4, 17, -prop.radius + 1);
+        ctx.stroke();
+        const sparkR = 2.8 + Math.sin(time * 22 + prop.id) * 1.1;
+        ctx.fillStyle = '#FDE047';
+        ctx.beginPath();
+        ctx.arc(17, -prop.radius + 1, sparkR * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(17, -prop.radius + 1, sparkR * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark outer rim
+        ctx.fillStyle = flash ? '#FFFFFF' : '#2B1508';
+        ctx.beginPath();
+        ctx.arc(0, 0, prop.radius + 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Rich oak barrel body
+        ctx.fillStyle = flash ? '#FFFFFF' : '#92400E';
+        ctx.beginPath();
+        ctx.arc(0, 0, prop.radius - 1, 0, Math.PI * 2);
+        ctx.fill();
+        // Radial oak stave seams
+        if (!flash) {
+          ctx.strokeStyle = '#451A03';
+          ctx.lineWidth = 1.4;
+          for (let st = 0; st < 8; st++) {
+            const sa = (st * Math.PI) / 4;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(sa) * 5.5, Math.sin(sa) * 5.5);
+            ctx.lineTo(Math.cos(sa) * (prop.radius - 1.5), Math.sin(sa) * (prop.radius - 1.5));
+            ctx.stroke();
+          }
+        }
+        // Bold crimson hazard iron hoop
+        ctx.strokeStyle = '#DC2626';
+        ctx.lineWidth = 3.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, prop.radius - 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        // Brass skull-spark center emblem
+        ctx.fillStyle = '#FDE047';
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.8 + Math.sin(time * 14 + prop.id) * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFBEB';
+        ctx.beginPath();
+        ctx.arc(-0.9, -0.9, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (prop.kind === 'venom_pod') {
+        ctx.fillStyle = flash ? '#FFFFFF' : '#142913';
+        ctx.beginPath();
+        ctx.arc(0, 0, prop.radius + 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = flash ? '#FFFFFF' : '#4D7C0F';
+        ctx.beginPath();
+        ctx.arc(0, 0, prop.radius - 1, 0, Math.PI * 2);
+        ctx.fill();
+        const pustule = 1 + Math.sin(time * 5 + prop.id) * 0.14;
+        ctx.fillStyle = '#A3E635';
+        ctx.beginPath();
+        ctx.arc(-4, -3, 5 * pustule, 0, Math.PI * 2);
+        ctx.arc(4.5, 2, 4.2 * pustule, 0, Math.PI * 2);
+        ctx.arc(-1, 5, 3.6 * pustule, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FEFCE8';
+        ctx.beginPath();
+        ctx.arc(-5, -4, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(time * 0.4 + prop.id);
+        ctx.fillStyle = flash ? '#FFFFFF' : '#082F49';
+        ctx.beginPath();
+        for (let p = 0; p < 6; p++) {
+          const a = (p * Math.PI) / 3;
+          const r = prop.radius + (p % 2 === 0 ? 3 : -1);
+          if (p === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = flash ? '#FFFFFF' : '#22D3EE';
+        ctx.beginPath();
+        for (let p = 0; p < 6; p++) {
+          const a = (p * Math.PI) / 3;
+          const r = prop.radius - (p % 2 === 0 ? 0 : 4);
+          if (p === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ECFEFF';
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private drawMines(ctx: CanvasRenderingContext2D, mines: WaterMine[], time: number): void {
+    for (let i = 0; i < mines.length; i++) {
+      const m = mines[i];
+      const armed = m.armedTimer <= 0;
+      const blink = Math.sin(time * 12 + m.id) > 0;
+      ctx.save();
+      ctx.translate(m.x, m.y + Math.sin(m.bobPhase) * 1.5);
+      if (armed) {
+        ctx.strokeStyle = blink ? 'rgba(192, 132, 252, 0.55)' : 'rgba(192, 132, 252, 0.25)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, m.radius + 14, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#1E1B4B';
+      for (let s = 0; s < 6; s++) {
+        const a = (s * Math.PI) / 3 + time * 0.4;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (m.radius + 1.5), Math.sin(a) * (m.radius + 1.5), 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, m.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = armed ? (blink ? '#E879F9' : '#9333EA') : '#64748B';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
   }
@@ -4696,7 +5081,9 @@ export class HarborRenderer {
     time: number,
     combo = 1,
     comboProgress = 0,
-    broadsideReady = false
+    broadsideReady = false,
+    effectiveDashCooldown = PLAYER_CONSTANTS.dashCooldown,
+    twinCannonRank = 0
   ): void {
     // Rotating golden compass halo when Harbor Broadside barrage is charged and ready
     if (showDiegeticArc && broadsideReady) {
@@ -4724,7 +5111,7 @@ export class HarborRenderer {
 
     // Diegetic Wake Dash recharge arc right underneath the pirate sloop
     if (showDiegeticArc && p.dashCooldown > 0) {
-      const ratio = 1 - p.dashCooldown / PLAYER_CONSTANTS.dashCooldown;
+      const ratio = Math.max(0, Math.min(1, 1 - p.dashCooldown / Math.max(0.2, effectiveDashCooldown)));
       ctx.save();
       ctx.strokeStyle = 'rgba(232, 248, 245, 0.25)';
       ctx.lineWidth = 3;
@@ -4843,13 +5230,13 @@ export class HarborRenderer {
 
     ctx.restore();
 
-    // Subtle brass aim dots when playing (fan to 3 dots during Triple Shot)
+    // Subtle brass aim dots when playing (fan to match actual Twin Broadsides & Triple Shot volley!)
     if (showDiegeticArc) {
       ctx.save();
       ctx.rotate(p.aimAngle);
       ctx.fillStyle =
         p.multiShotTimer > 0 ? 'rgba(253, 186, 116, 0.72)' : 'rgba(253, 224, 130, 0.55)';
-      const aimOffsets = p.multiShotTimer > 0 ? [-0.19, 0, 0.19] : [0];
+      const aimOffsets = getVolleyOffsets(p.multiShotTimer > 0, twinCannonRank);
       for (const ao of aimOffsets) {
         ctx.save();
         ctx.rotate(ao);

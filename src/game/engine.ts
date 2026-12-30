@@ -1,3 +1,16 @@
+import {
+  compareGrades,
+  createEmptyMetaProgress,
+  evaluateRunMedals,
+  getRunRank,
+  MEDAL_MAP,
+  MedalDef,
+  MedalId,
+  mergeMetaProgress,
+  MetaProgress,
+  parseMetaJson,
+  recordTopRun,
+} from './achievements';
 import { clampVolume, SoundEffects } from './audio';
 import {
   BoatCosmetics,
@@ -6,6 +19,7 @@ import {
   parseCosmeticsJson,
   sanitizeCosmetics,
 } from './cosmetics';
+import { detectDefaultLocale, Locale, parseLocale } from './i18n';
 import {
   canOfferRewardedRevive,
   mergeSaveData,
@@ -16,6 +30,7 @@ import {
   activatePowerUp,
   angleLerp,
   applyDamageToPlayer,
+  applyFreezeToEnemy,
   applySlowToPlayer,
   BOSS_NAMES,
   MINI_BOSS_NAMES,
@@ -33,11 +48,14 @@ import {
   distanceSq,
   ENEMY_SPECS,
   findAutoAimTarget,
+  getBomberBlastRadius,
   getComboTier,
-  getPlayerMoveStats,
+  getEffectivePlayerMoveStats,
+  getSeaPropKindForWorld,
   getWorldDifficultyMult,
   getWorldForWave,
   isBossKind,
+  isTreasureWave,
   isWorldUnlocked,
   pickPowerUpKind,
   PLAYER_CONSTANTS,
@@ -45,6 +63,7 @@ import {
   POWERUP_LABELS,
   spawnEnemy,
   spawnPickup,
+  spawnSeaPropsForWave,
   tickPlayerPowerUps,
   WORLD_NAMES,
 } from './rules';
@@ -52,10 +71,17 @@ import {
   BlessingDef,
   BlessingId,
   BlessingRanks,
+  calculateRunGrade,
   createEmptyBlessings,
+  getBoltSpeedMult,
   getBroadsideChargeGain,
   getCritInterval,
+  getDashHitRadiusBonus,
+  getDashSmashDamage,
+  getFireCooldownMult,
   getPickupMagnetRadius,
+  getShotBounces,
+  getStormMineCount,
   getTotalBlessingCount,
   getVolleyOffsets,
   isDraftWave,
@@ -68,6 +94,7 @@ import {
   GamePhase,
   HudSnapshot,
   Particle,
+  SeaProp,
   WorldId,
   WorldState,
 } from './types';
@@ -75,6 +102,9 @@ import {
 const STORAGE_SCORE_KEY = 'saltbreak_best_score_v1';
 const STORAGE_WAVE_KEY = 'saltbreak_best_wave_v1';
 const STORAGE_COSMETICS_KEY = 'saltbreak_cosmetics_v1';
+const STORAGE_META_KEY = 'saltbreak_meta_v1';
+const STORAGE_LOCALE_KEY = 'saltbreak_locale_v1';
+const STORAGE_AUTOFIRE_KEY = 'saltbreak_autofire_v1';
 const STORAGE_SFX_VOL_KEY = 'saltbreak_sfx_vol_v1';
 const STORAGE_MUSIC_VOL_KEY = 'saltbreak_music_vol_v1';
 const STORAGE_SHAKE_ENABLED_KEY = 'saltbreak_shake_enabled_v1';
@@ -110,9 +140,24 @@ export interface InputState {
 export class GameEngine {
   readonly world: WorldState;
   cosmetics: BoatCosmetics = { ...DEFAULT_COSMETICS };
+  meta: MetaProgress = createEmptyMetaProgress();
+  locale: Locale = 'en';
+  autoFire = false;
   screenShakeEnabled = true;
   screenShakeIntensity = 1;
   private miniBossSpawnedThisWave = false;
+  private lootSkiffSpawnedThisWave = false;
+  private tookDamageThisWave = false;
+  private untouchableWaves = 0;
+  private broadsidesFired = 0;
+  private propsTriggered = 0;
+  private skiffsSunk = 0;
+  private pickupsCollected = 0;
+  private newMedalsThisRun: MedalId[] = [];
+  private medalToast: MedalDef | null = null;
+  private medalToastTimer = 0;
+  private runRank: number | null = null;
+  private runRecorded = false;
   readonly particles: Particle[];
   readonly floatingTexts: FloatingText[];
   readonly dashAfterimages: DashAfterimage[];
@@ -140,6 +185,8 @@ export class GameEngine {
   maxCombo = 1;
   blessingRanks: BlessingRanks = createEmptyBlessings();
   draftChoices: BlessingDef[] = [];
+  draftRerollsLeft = 1;
+  private seaPropRespawnTimer = 11.5;
   private volleyCounter = 0;
   private pendingDraftAfterClear = false;
   private lastDraftWave = -1;
@@ -164,9 +211,13 @@ export class GameEngine {
     const savedScore = this.readStorageInt(STORAGE_SCORE_KEY, 0);
     const savedWave = this.readStorageInt(STORAGE_WAVE_KEY, 1);
     this.world = createWorld(savedScore, savedWave, 1);
+    this.meta = this.readStoredMeta();
+    this.locale = this.readStoredLocale();
+    this.autoFire = this.readStoredAutoFire();
     this.cosmetics = this.readStoredCosmetics({
       bestScore: savedScore,
       bestWave: savedWave,
+      unlockedMedals: this.meta.unlockedMedals,
     });
     this.sound.setSfxVolume(this.readStorageFloat(STORAGE_SFX_VOL_KEY, 0.85));
     this.sound.setMusicVolume(this.readStorageFloat(STORAGE_MUSIC_VOL_KEY, 0.65));
@@ -216,10 +267,15 @@ export class GameEngine {
         this.writeStorageInt(STORAGE_SCORE_KEY, merged.bestScore);
         this.writeStorageInt(STORAGE_WAVE_KEY, merged.bestWave);
       }
+      if (cloud.meta) {
+        this.meta = mergeMetaProgress(this.meta, cloud.meta);
+        this.writeStoredMeta(this.meta);
+      }
       if (cloud.cosmetics) {
         this.cosmetics = sanitizeCosmetics(cloud.cosmetics, {
           bestScore: this.world.bestScore,
           bestWave: this.world.bestWave,
+          unlockedMedals: this.meta.unlockedMedals,
         });
         this.writeStoredCosmetics(this.cosmetics);
       }
@@ -335,7 +391,11 @@ export class GameEngine {
     }
   }
 
-  private readStoredCosmetics(progress: { bestScore: number; bestWave: number }): BoatCosmetics {
+  private readStoredCosmetics(progress: {
+    bestScore: number;
+    bestWave: number;
+    unlockedMedals?: MedalId[];
+  }): BoatCosmetics {
     try {
       const raw = window.localStorage.getItem(STORAGE_COSMETICS_KEY);
       return parseCosmeticsJson(raw, progress);
@@ -352,10 +412,79 @@ export class GameEngine {
     }
   }
 
+  private readStoredMeta(): MetaProgress {
+    try {
+      return parseMetaJson(window.localStorage.getItem(STORAGE_META_KEY));
+    } catch {
+      return createEmptyMetaProgress();
+    }
+  }
+
+  private writeStoredMeta(meta: MetaProgress): void {
+    try {
+      window.localStorage.setItem(STORAGE_META_KEY, JSON.stringify(meta));
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }
+
+  private readStoredLocale(): Locale {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_LOCALE_KEY);
+      if (raw === 'tr' || raw === 'en') return parseLocale(raw);
+      return detectDefaultLocale(
+        typeof navigator !== 'undefined' ? navigator.language : undefined
+      );
+    } catch {
+      return 'en';
+    }
+  }
+
+  private readStoredAutoFire(): boolean {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_AUTOFIRE_KEY);
+      return raw === '1' || raw === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  setLocale(locale: Locale): void {
+    this.locale = parseLocale(locale);
+    try {
+      window.localStorage.setItem(STORAGE_LOCALE_KEY, this.locale);
+    } catch {
+      // Ignore storage errors
+    }
+    this.sound.unlock();
+    this.sound.playUiClick(false);
+    this.emitHud(true);
+  }
+
+  toggleLocale(): void {
+    this.setLocale(this.locale === 'en' ? 'tr' : 'en');
+  }
+
+  setAutoFire(enabled: boolean): void {
+    this.autoFire = Boolean(enabled);
+    this.writeStorageBool(STORAGE_AUTOFIRE_KEY, this.autoFire);
+    this.sound.unlock();
+    this.sound.playUiClick(this.autoFire);
+    this.emitHud(true);
+  }
+
+  toggleAutoFire(): void {
+    this.setAutoFire(!this.autoFire);
+  }
+
   setCosmetic<K extends keyof BoatCosmetics>(slot: K, value: BoatCosmetics[K]): BoatCosmetics {
     const next = sanitizeCosmetics(
       { ...this.cosmetics, [slot]: value },
-      { bestScore: this.world.bestScore, bestWave: this.world.bestWave }
+      {
+        bestScore: this.world.bestScore,
+        bestWave: this.world.bestWave,
+        unlockedMedals: this.meta.unlockedMedals,
+      }
     );
     this.cosmetics = next;
     this.writeStoredCosmetics(next);
@@ -363,6 +492,7 @@ export class GameEngine {
       bestScore: this.world.bestScore,
       bestWave: this.world.bestWave,
       cosmetics: next,
+      meta: this.meta,
     });
     this.sound.unlock();
     this.sound.playUiClick(true);
@@ -372,11 +502,74 @@ export class GameEngine {
   private persistProgress(): void {
     this.writeStorageInt(STORAGE_SCORE_KEY, this.world.bestScore);
     this.writeStorageInt(STORAGE_WAVE_KEY, this.world.bestWave);
+    this.writeStoredMeta(this.meta);
     this.portal.saveData({
       bestScore: this.world.bestScore,
       bestWave: this.world.bestWave,
       cosmetics: this.cosmetics,
+      meta: this.meta,
     });
+  }
+
+  private checkMedals(grade?: 'S' | 'A' | 'B' | 'C'): void {
+    const earned = evaluateRunMedals({
+      enemiesDefeated: this.world.enemiesDefeated,
+      maxCombo: this.maxCombo,
+      perfectDodges: this.perfectDodges,
+      broadsidesFired: this.broadsidesFired,
+      propsTriggered: this.propsTriggered,
+      untouchableWaves: this.untouchableWaves,
+      pickupsCollected: this.pickupsCollected,
+      skiffsSunk: this.skiffsSunk,
+      wave: this.world.wave,
+      grade,
+    });
+    let changed = false;
+    for (const id of earned) {
+      if (!this.meta.unlockedMedals.includes(id)) {
+        this.meta.unlockedMedals.push(id);
+        this.newMedalsThisRun.push(id);
+        this.medalToast = MEDAL_MAP[id];
+        this.medalToastTimer = 3.2;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.sound.playMedalUnlock();
+      this.persistProgress();
+      this.emitHud(true);
+    }
+  }
+
+  private recordCompletedRun(): void {
+    if (this.runRecorded) return;
+    this.runRecorded = true;
+    const w = this.world;
+    const grade = calculateRunGrade({
+      wave: w.wave,
+      score: w.score,
+      maxCombo: this.maxCombo,
+      perfectDodges: this.perfectDodges,
+    });
+    this.meta.lifetime.totalRuns += 1;
+    this.meta.lifetime.totalSunk += w.enemiesDefeated;
+    this.meta.lifetime.totalDodges += this.perfectDodges;
+    this.meta.lifetime.totalPropsTriggered += this.propsTriggered;
+    this.meta.lifetime.totalSkiffsSunk += this.skiffsSunk;
+    this.meta.lifetime.bestGrade = compareGrades(this.meta.lifetime.bestGrade, grade);
+    if (w.score > 0) {
+      this.meta.topRuns = recordTopRun(this.meta.topRuns, {
+        score: Math.round(w.score),
+        wave: w.wave,
+        worldId: w.worldId,
+        grade,
+        maxCombo: this.maxCombo,
+        timestamp: Date.now(),
+      });
+      this.runRank = getRunRank(this.meta.topRuns, Math.round(w.score));
+    }
+    this.checkMedals(grade);
+    this.persistProgress();
   }
 
   private applyMuteState(): void {
@@ -404,6 +597,25 @@ export class GameEngine {
         life: 999,
         maxLife: 999,
         bobPhase: 2.1,
+      },
+    ];
+    this.world.seaProps = [
+      {
+        id: this.world.nextId++,
+        kind:
+          this.world.worldId === 'arctic'
+            ? 'frost_crystal'
+            : this.world.worldId === 'swamp'
+              ? 'venom_pod'
+              : 'keg',
+        x: this.world.arena.width * 0.54,
+        y: this.world.arena.height * 0.25,
+        radius: 16,
+        hp: 2,
+        maxHp: 2,
+        bobPhase: 1.2,
+        hitFlashTimer: 0,
+        fuseTimer: 0,
       },
     ];
   }
@@ -437,6 +649,10 @@ export class GameEngine {
     this.world.worldId = worldId;
     this.world.wave = worldId === 'arctic' ? 21 : worldId === 'swamp' ? 11 : 1;
     this.world.waveConfig = buildWaveConfig(this.world.wave);
+    const propKind = getSeaPropKindForWorld(worldId);
+    for (const sp of this.world.seaProps) {
+      sp.kind = propKind;
+    }
     this.sound.unlock();
     this.sound.playUiClick(worldId !== 'cove');
     this.emitHud(true);
@@ -470,14 +686,31 @@ export class GameEngine {
     this.maxCombo = 1;
     this.blessingRanks = createEmptyBlessings();
     this.draftChoices = [];
+    this.draftRerollsLeft = 1;
+    this.seaPropRespawnTimer = 11.5;
     this.volleyCounter = 0;
     this.pendingDraftAfterClear = false;
     this.lastDraftWave = -1;
     this.miniBossSpawnedThisWave = false;
+    this.lootSkiffSpawnedThisWave = false;
+    this.tookDamageThisWave = false;
+    this.untouchableWaves = 0;
+    this.broadsidesFired = 0;
+    this.propsTriggered = 0;
+    this.skiffsSunk = 0;
+    this.pickupsCollected = 0;
+    this.newMedalsThisRun = [];
+    this.medalToast = null;
+    this.medalToastTimer = 0;
+    this.runRank = null;
+    this.runRecorded = false;
     this.reviveUsedThisRun = false;
     this.adBusy = false;
     this.clearPools();
     this.clearHeldInput();
+
+    // Seed interactive tactical sea props (Powder Kegs / Venom Pods / Frost Crystals)
+    spawnSeaPropsForWave(this.world, this.world.waveConfig.isBossWave ? 2 : 3);
 
     // Place a welcoming golden beacon off to the right-upper basin
     this.world.pickups.push({
@@ -553,12 +786,15 @@ export class GameEngine {
     this.portal.gameplayStop();
     this.damageFlash = 0;
     this.draftChoices = [];
+    this.draftRerollsLeft = 1;
     this.pendingDraftAfterClear = false;
     this.lastDraftWave = -1;
     this.reviveUsedThisRun = false;
     this.adBusy = false;
     this.broadsideCharge = 0;
     this.broadsideRingTimer = 0;
+    this.medalToast = null;
+    this.medalToastTimer = 0;
     this.clearPools();
     this.clearHeldInput();
     this.seedTitleShowcase();
@@ -748,6 +984,8 @@ export class GameEngine {
     this.sound.unlock();
     this.broadsideCharge = 0;
     this.broadsideRingTimer = 0.55;
+    this.broadsidesFired += 1;
+    this.checkMedals();
 
     const p = w.player;
     p.squashX = 1.24;
@@ -775,6 +1013,7 @@ export class GameEngine {
         fromPlayer: true,
         isBroadside: true,
         isCrit: true,
+        hitEnemyIds: [],
       });
     }
 
@@ -820,6 +1059,26 @@ export class GameEngine {
     return true;
   }
 
+  rerollDraft(): boolean {
+    if (this.draftChoices.length === 0 || this.draftRerollsLeft <= 0) return false;
+    const currentIds = new Set(this.draftChoices.map((c) => c.id));
+    // Prefer fresh options not currently displayed; fall back to full pool if nearly maxed
+    const freshPool = pickBlessingChoices(this.blessingRanks, 10).filter(
+      (def) => !currentIds.has(def.id)
+    );
+    const nextChoices =
+      freshPool.length >= 3
+        ? freshPool.slice(0, 3)
+        : pickBlessingChoices(this.blessingRanks, 3);
+    if (nextChoices.length === 0) return false;
+    this.draftChoices = nextChoices;
+    this.draftRerollsLeft -= 1;
+    this.sound.unlock();
+    this.sound.playUiClick(true);
+    this.emitHud(true);
+    return true;
+  }
+
   selectBlessing(id: BlessingId): void {
     const valid = this.draftChoices.find((c) => c.id === id);
     if (!valid) return;
@@ -836,6 +1095,7 @@ export class GameEngine {
     }
 
     this.draftChoices = [];
+    this.draftRerollsLeft = 1;
     this.pendingDraftAfterClear = false;
     this.clearHeldInput();
     this.sound.unlock();
@@ -864,6 +1124,12 @@ export class GameEngine {
     w.repairSpawnedThisWave = false;
     this.pendingDraftAfterClear = false;
     this.miniBossSpawnedThisWave = false;
+    this.lootSkiffSpawnedThisWave = false;
+    this.tookDamageThisWave = false;
+    w.pools = [];
+    w.mines = [];
+    w.seaProps = [];
+    spawnSeaPropsForWave(w, w.waveConfig.isBossWave ? 2 : 3);
     if (this.blessingRanks.copper_plating > 0) {
       const shieldDur = 1.2 + this.blessingRanks.copper_plating * 1.1;
       w.player.shieldTimer = Math.max(w.player.shieldTimer, shieldDur);
@@ -875,6 +1141,7 @@ export class GameEngine {
         ? `MINI-BOSS: ${w.waveConfig.miniBossName}!`
         : wasBossUnlockText(w.wave, w.worldId);
     w.waveBannerTimer = 2.2;
+    this.checkMedals();
   }
 
   private clearPools(): void {
@@ -1004,9 +1271,10 @@ export class GameEngine {
     power = 1
   ): void {
     const isSwamp = this.world.worldId === 'swamp';
-    const sprayMain = isSwamp ? '#BEF264' : '#E0F2FE';
-    const sprayFoam = isSwamp ? '#ECFCCB' : '#FFFFFF';
-    const ringCol = isSwamp ? '#A3E635' : '#BAE6FD';
+    const isArctic = this.world.worldId === 'arctic';
+    const sprayMain = isArctic ? '#7DD3FC' : isSwamp ? '#BEF264' : '#E0F2FE';
+    const sprayFoam = isArctic ? '#F0F9FF' : isSwamp ? '#ECFCCB' : '#FFFFFF';
+    const ringCol = isArctic ? '#38BDF8' : isSwamp ? '#A3E635' : '#BAE6FD';
     const baseAngle = Math.atan2(-dirY, -dirX);
 
     // Concentric splash ripples under the hull
@@ -1048,14 +1316,15 @@ export class GameEngine {
     isBoss: boolean,
     fromDash: boolean
   ): void {
-    const sprayFoam = isSwamp ? '#ECFCCB' : '#FFFFFF';
-    const sprayTint = isSwamp ? '#A3E635' : '#BAE6FD';
-    const smokeCol = isSwamp ? '#365314' : '#334155';
-    const smokeLight = isSwamp ? '#4D7C0F' : '#64748B';
+    const isArctic = this.world.worldId === 'arctic';
+    const sprayFoam = isArctic ? '#F0F9FF' : isSwamp ? '#ECFCCB' : '#FFFFFF';
+    const sprayTint = isArctic ? '#67E8F9' : isSwamp ? '#A3E635' : '#BAE6FD';
+    const smokeCol = isArctic ? '#1E3A5F' : isSwamp ? '#365314' : '#334155';
+    const smokeLight = isArctic ? '#38BDF8' : isSwamp ? '#4D7C0F' : '#64748B';
 
     // Bright starburst core flash
     this.spawnParticle(x, y, 0, 0, 16 * scale, 42 * scale, isBoss ? 0.24 : 0.16, '#FFFBE6', 'flash', 1, 0, Math.random() * Math.PI);
-    this.spawnParticle(x, y, 0, 0, 11 * scale, 28 * scale, isBoss ? 0.2 : 0.13, isSwamp ? '#D9F99D' : '#FB923C', 'flash', 0.92, 0, Math.random() * Math.PI);
+    this.spawnParticle(x, y, 0, 0, 11 * scale, 28 * scale, isBoss ? 0.2 : 0.13, isArctic ? '#38BDF8' : isSwamp ? '#D9F99D' : '#FB923C', 'flash', 0.92, 0, Math.random() * Math.PI);
 
     // Double shockwave rings on the water surface
     this.spawnParticle(x, y, 0, 0, 12 * scale, 62 * scale, isBoss ? 0.68 : 0.38, fromDash || isBoss ? '#FDE68A' : sprayFoam, 'ring', 0.9, 0);
@@ -1066,9 +1335,10 @@ export class GameEngine {
     this.spawnBurst(x, y, smokeCount, smokeCol, 28, 120 * scale, 7 * scale, 13 * scale, 0.42, isBoss ? 0.9 : 0.66, 'smoke');
     this.spawnBurst(x, y, Math.max(3, Math.round(smokeCount * 0.6)), smokeLight, 20, 95 * scale, 6 * scale, 11 * scale, 0.36, 0.6, 'smoke');
 
-    // Spinning wooden ship planks (Cove) or armored scales (Swamp)
+    // Spinning wooden ship planks (Cove), armored scales (Swamp), or crystal ice shards (Arctic)
     const debrisCount = isBoss ? 18 : Math.round(8 * scale);
-    this.spawnBurst(x, y, debrisCount, isSwamp ? '#1A4731' : '#7C4321', 90, 260 * scale, 4.5, 8.5, 0.36, isBoss ? 0.85 : 0.62, 'debris');
+    const debrisCol = isArctic ? '#BAE6FD' : isSwamp ? '#1A4731' : '#7C4321';
+    this.spawnBurst(x, y, debrisCount, debrisCol, 90, 260 * scale, 4.5, 8.5, 0.36, isBoss ? 0.85 : 0.62, 'debris');
     this.spawnBurst(x, y, Math.max(3, Math.round(debrisCount * 0.6)), primaryColor, 85, 240 * scale, 4, 7.5, 0.34, 0.58, 'debris');
 
     // Radial water splash crown droplets
@@ -1077,7 +1347,7 @@ export class GameEngine {
     this.spawnBurst(x, y, Math.round(dropletCount * 0.5), sprayFoam, 85, 220 * scale, 3.5, 6, 0.22, 0.44, 'droplet');
 
     // Fiery streaks, popping bubbles & bright star accents
-    this.spawnBurst(x, y, isBoss ? 16 : 8, isSwamp ? '#FEF08A' : '#FB923C', 110, 290 * scale, 3.5, 6.5, 0.18, 0.36, 'spark');
+    this.spawnBurst(x, y, isBoss ? 16 : 8, isArctic ? '#E0F2FE' : isSwamp ? '#FEF08A' : '#FB923C', 110, 290 * scale, 3.5, 6.5, 0.18, 0.36, 'spark');
     this.spawnBurst(x, y, isBoss ? 14 : 6, '#F0FDFA', 45, 165 * scale, 4, 7.5, 0.32, 0.64, 'bubble');
     this.spawnBurst(x, y, isBoss ? 18 : fromDash ? 10 : 6, '#FDE68A', 85, 260 * scale, 4.5, 8.5, 0.24, 0.54, 'star');
   }
@@ -1137,7 +1407,17 @@ export class GameEngine {
 
     // Real-time visual timers & environmental wave crashes tick even during hitstop
     w.time += dt;
-    this.sound.tickAmbience(dt, w.worldId, w.phase === 'playing');
+    const bossOrMiniAlive =
+      w.bossActive ||
+      w.enemies.some((e) => e.state !== 'dying' && (isBossKind(e.kind) || Boolean(e.isMiniBoss)));
+    this.sound.tickAmbience(dt, w.worldId, w.phase === 'playing', bossOrMiniAlive);
+    if (this.medalToastTimer > 0) {
+      this.medalToastTimer = Math.max(0, this.medalToastTimer - dt);
+      if (this.medalToastTimer === 0) {
+        this.medalToast = null;
+        this.emitHud(true);
+      }
+    }
     if (w.trauma > 0) {
       w.trauma = Math.max(0, w.trauma - dt * 1.9);
     }
@@ -1181,7 +1461,7 @@ export class GameEngine {
       this.updateHazards(dt);
       if (w.defeatDelayTimer === 0) {
         w.phase = 'gameover';
-        this.persistProgress();
+        this.recordCompletedRun();
         this.portal.gameplayStop();
         this.portal.sendScore(w.score);
         this.sound.playDefeat();
@@ -1212,6 +1492,9 @@ export class GameEngine {
     this.updatePlayer(dt);
     this.updateWaveSpawner(dt);
     this.updateProjectiles(dt);
+    this.updateSeaProps(dt);
+    this.updatePools(dt);
+    this.updateMines(dt);
     this.updateEnemies(dt);
     this.updateHazards(dt);
     this.updatePickups(dt);
@@ -1238,24 +1521,35 @@ export class GameEngine {
 
   private updateTitleAmbient(dt: number): void {
     const p = this.world.player;
-    p.x = this.world.arena.width * 0.64 + Math.sin(this.world.time * 0.65) * 18;
-    p.y = this.world.arena.height * 0.52 + Math.cos(this.world.time * 0.9) * 10;
-    p.angle = -0.35 + Math.sin(this.world.time * 0.65) * 0.22;
+    const t = this.world.time;
+    const nx = this.world.arena.width * 0.65 + Math.sin(t * 0.42) * 58;
+    const ny = this.world.arena.height * 0.52 + Math.sin(t * 0.84) * 28;
+    const vx = Math.cos(t * 0.42) * 58 * 0.42;
+    const vy = Math.cos(t * 0.84) * 28 * 0.84;
+    p.x = nx;
+    p.y = ny;
+    p.angle = Math.atan2(vy, vx);
     p.aimAngle = p.angle;
     this.titleAmbientTimer -= dt;
     if (this.titleAmbientTimer <= 0) {
-      this.titleAmbientTimer = 0.34;
+      this.titleAmbientTimer = 0.24;
+      const sternX = p.x - Math.cos(p.angle) * 18;
+      const sternY = p.y - Math.sin(p.angle) * 18;
       this.spawnParticle(
-        p.x,
-        p.y,
+        sternX,
+        sternY,
         0,
         0,
-        14,
-        48,
-        1.1,
-        '#E8F8F5',
+        8,
+        34,
+        0.95,
+        this.world.worldId === 'arctic'
+          ? '#BAE6FD'
+          : this.world.worldId === 'swamp'
+            ? '#BEF264'
+            : '#E8F8F5',
         'ring',
-        0.3,
+        0.34,
         0
       );
       if (this.world.pickups.length > 0) {
@@ -1292,14 +1586,7 @@ export class GameEngine {
     if (p.fireRecoil > 0) p.fireRecoil = Math.max(0, p.fireRecoil - dt * 6);
     tickPlayerPowerUps(p, dt);
 
-    const baseStats = getPlayerMoveStats(p);
-    const galeRank = this.blessingRanks.gale_sails;
-    const moveStats = {
-      accel: baseStats.accel * (1 + galeRank * 0.12),
-      maxSpeed: baseStats.maxSpeed * (1 + galeRank * 0.12),
-      dashSpeed: baseStats.dashSpeed * (1 + galeRank * 0.06),
-      dashCooldown: baseStats.dashCooldown * Math.pow(0.86, galeRank),
-    };
+    const moveStats = getEffectivePlayerMoveStats(p, this.blessingRanks.gale_sails);
 
     if (this.input.broadsideJustPressed && this.broadsideCharge >= 100) {
       this.input.broadsideJustPressed = false;
@@ -1342,6 +1629,37 @@ export class GameEngine {
       this.sound.playDash();
       w.trauma = Math.min(1, w.trauma + 0.1);
       this.spawnWaterSplash(p.x, p.y, p.dashDirX, p.dashDirY, 1.15);
+
+      // Storm Wake blessing drops exploding sea mines behind the player's stern!
+      const mineCount = getStormMineCount(this.blessingRanks.storm_wake);
+      if (mineCount > 0) {
+        const perpX = -p.dashDirY;
+        const perpY = p.dashDirX;
+        for (let m = 0; m < mineCount; m++) {
+          const lateral = (m - (mineCount - 1) / 2) * 24;
+          const mx = clamp(
+            p.x - p.dashDirX * 18 + perpX * lateral,
+            w.arena.wallThickness + 24,
+            w.arena.width - w.arena.wallThickness - 24
+          );
+          const my = clamp(
+            p.y - p.dashDirY * 18 + perpY * lateral,
+            w.arena.wallThickness + 24,
+            w.arena.height - w.arena.wallThickness - 24
+          );
+          w.mines.push({
+            id: w.nextId++,
+            x: mx,
+            y: my,
+            radius: 11,
+            life: 7.5,
+            maxLife: 7.5,
+            armedTimer: 0.25,
+            bobPhase: Math.random() * Math.PI * 2,
+          });
+        }
+        this.sound.playMineDeploy(this.panAt(p.x));
+      }
     }
 
     if (p.dashTimer > 0) {
@@ -1520,8 +1838,13 @@ export class GameEngine {
     p.squashX += (1 - p.squashX) * squashRecover;
     p.squashY += (1 - p.squashY) * squashRecover;
 
-    // Firing Signal Bolt (pointer click/hold or F/J/Enter)
-    if ((this.input.fireHeld || this.input.fireJustPressed) && p.fireCooldown <= 0) {
+    // Firing Signal Bolt (pointer click/hold, F/J, or accessible Auto-Fire when enemies exist)
+    const hasLivingEnemy = w.enemies.some((e) => e.state !== 'dying');
+    const shouldFire =
+      this.input.fireHeld ||
+      this.input.fireJustPressed ||
+      (this.autoFire && hasLivingEnemy);
+    if (shouldFire && p.fireCooldown <= 0) {
       this.firePlayerBolt();
     }
   }
@@ -1532,17 +1855,22 @@ export class GameEngine {
     const multi = p.multiShotTimer > 0;
     const twinRank = this.blessingRanks.twin_cannon;
     const powderRank = this.blessingRanks.powder_kegs;
+    const reloadRank = this.blessingRanks.fleet_reload;
+    const bounces = getShotBounces(this.blessingRanks.chain_shot);
     this.volleyCounter += 1;
     const critEvery = getCritInterval(powderRank);
     const isCrit = critEvery > 0 && this.volleyCounter % critEvery === 0;
 
-    p.fireCooldown = multi
+    const baseCd = multi
       ? PLAYER_CONSTANTS.fireCooldown * 0.88
       : PLAYER_CONSTANTS.fireCooldown;
+    p.fireCooldown = baseCd * getFireCooldownMult(reloadRank);
     p.fireRecoil = isCrit ? 1.25 : 1;
     p.squashX = isCrit ? 0.88 : 0.92;
     p.squashY = isCrit ? 1.13 : 1.09;
 
+    const boltSpeed =
+      PLAYER_CONSTANTS.boltSpeed * getBoltSpeedMult(reloadRank) * (isCrit ? 1.1 : 1);
     const offsets = getVolleyOffsets(multi, twinRank);
     for (const off of offsets) {
       const a = p.aimAngle + off;
@@ -1555,14 +1883,16 @@ export class GameEngine {
         id: w.nextId++,
         x: muzzleX,
         y: muzzleY,
-        vx: dirX * PLAYER_CONSTANTS.boltSpeed * (isCrit ? 1.1 : 1),
-        vy: dirY * PLAYER_CONSTANTS.boltSpeed * (isCrit ? 1.1 : 1),
+        vx: dirX * boltSpeed,
+        vy: dirY * boltSpeed,
         radius: PLAYER_CONSTANTS.boltRadius + (multi ? 0.8 : 0) + (isCrit ? 2.2 : 0),
         damage: isCrit ? 2 : 1,
-        life: PLAYER_CONSTANTS.boltLife,
-        maxLife: PLAYER_CONSTANTS.boltLife,
+        life: PLAYER_CONSTANTS.boltLife + (bounces > 0 ? 0.28 : 0),
+        maxLife: PLAYER_CONSTANTS.boltLife + (bounces > 0 ? 0.28 : 0),
         fromPlayer: true,
         isCrit,
+        bouncesLeft: bounces,
+        hitEnemyIds: [],
       });
 
       this.spawnBurst(
@@ -1622,7 +1952,50 @@ export class GameEngine {
       spawnPickup(w, 'repair');
     }
 
-    // Count living enemies
+    // Periodically replenish interactive Sea Props during long / boss fights
+    if (w.seaProps.length < (w.waveConfig.isBossWave ? 2 : 3)) {
+      this.seaPropRespawnTimer -= dt;
+      if (this.seaPropRespawnTimer <= 0) {
+        const added = spawnSeaPropsForWave(w, 1);
+        if (added.length > 0) {
+          this.spawnParticle(
+            added[0].x,
+            added[0].y,
+            0,
+            0,
+            10,
+            42,
+            0.42,
+            w.worldId === 'arctic' ? '#67E8F9' : w.worldId === 'swamp' ? '#A3E635' : '#FB923C',
+            'ring',
+            0.7,
+            0
+          );
+        }
+        this.seaPropRespawnTimer = w.waveConfig.isBossWave ? 10.5 : 13.0;
+      }
+    }
+
+    // Spawn one Golden Loot Skiff mid-wave on treasure waves (4, 8, 14, 18, 24, ...)
+    if (
+      !this.lootSkiffSpawnedThisWave &&
+      isTreasureWave(w.wave) &&
+      w.spawnQueue.length <= Math.max(2, Math.floor((w.waveConfig.drifters + w.waveConfig.gunners) * 0.5))
+    ) {
+      this.lootSkiffSpawnedThisWave = true;
+      const skiff = spawnEnemy(w, 'loot_skiff');
+      skiff.escapeTimer = 14.5;
+      // Place it sweeping cleanly across the top-or-side basin opposite the player
+      skiff.x = w.player.x < w.arena.width * 0.5 ? w.arena.width - w.arena.wallThickness - 44 : w.arena.wallThickness + 44;
+      skiff.y = w.player.y < w.arena.height * 0.5 ? w.arena.height - w.arena.wallThickness - 80 : w.arena.wallThickness + 80;
+      skiff.targetX = w.arena.width - skiff.x;
+      skiff.targetY = w.arena.height - skiff.y;
+      this.sound.playBeacon(6);
+      this.spawnFloatText(skiff.x, skiff.y - 26, 'LOOT SKIFF!', '#FDE047', 1.24);
+      this.spawnParticle(skiff.x, skiff.y, 0, 0, 16, 62, 0.45, '#FDE047', 'ring', 0.88, 0);
+    }
+
+    // Count living enemies (loot skiff doesn't block wave clear if it's about to escape, though sinking it counts!)
     let aliveCount = 0;
     for (let i = 0; i < w.enemies.length; i++) {
       if (w.enemies[i].state !== 'dying') aliveCount++;
@@ -1691,6 +2064,18 @@ export class GameEngine {
         w.score += clearBonus;
         w.bossActive = false;
         w.hazards = [];
+        // Clear leftover enemy projectiles into celebratory sparkles so players can't die during wave clear!
+        for (let i = w.projectiles.length - 1; i >= 0; i--) {
+          const pr = w.projectiles[i];
+          if (!pr.fromPlayer) {
+            this.spawnBurst(pr.x, pr.y, 4, '#FDE68A', 35, 110, 2.5, 4.5, 0.16, 0.34, 'star');
+            w.projectiles.splice(i, 1);
+          }
+        }
+        if (!this.tookDamageThisWave) {
+          this.untouchableWaves += 1;
+          this.checkMedals();
+        }
         if (wasBoss) {
           const nextWorld = getWorldForWave(w.wave + 1);
           const healed = Math.min(w.player.maxHp - w.player.hp, 2);
@@ -1724,6 +2109,7 @@ export class GameEngine {
             const choices = pickBlessingChoices(this.blessingRanks, 3);
             if (choices.length > 0) {
               this.draftChoices = choices;
+              this.draftRerollsLeft = 1;
               this.clearHeldInput();
               this.portal.gameplayStop();
               this.emitHud(true);
@@ -1746,30 +2132,93 @@ export class GameEngine {
       pr.y += pr.vy * dt;
 
       const clamped = clampInsideArena(pr.x, pr.y, pr.radius, w.arena);
-      if (clamped.hitWall || pr.life <= 0) {
-        if (clamped.hitWall) {
-          this.spawnBurst(pr.x, pr.y, 4, '#E8F8F5', 40, 120, 2, 4, 0.12, 0.24, 'circle');
-        }
+      if (pr.life <= 0) {
         w.projectiles.splice(i, 1);
         continue;
+      }
+      if (clamped.hitWall) {
+        if (pr.fromPlayer && (pr.bouncesLeft ?? 0) > 0) {
+          pr.bouncesLeft = (pr.bouncesLeft ?? 0) - 1;
+          pr.x = clamped.x;
+          pr.y = clamped.y;
+          if (clamped.nx !== 0) pr.vx = Math.abs(pr.vx) * Math.sign(clamped.nx);
+          if (clamped.ny !== 0) pr.vy = Math.abs(pr.vy) * Math.sign(clamped.ny);
+          this.sound.playRicochet(this.panAt(pr.x));
+          this.spawnBurst(pr.x, pr.y, 5, '#FDE047', 45, 135, 2.5, 4.5, 0.12, 0.22, 'spark');
+        } else {
+          this.spawnBurst(pr.x, pr.y, 4, pr.isArctic ? '#A5F3FC' : '#E8F8F5', 40, 120, 2, 4, 0.12, 0.24, 'circle');
+          w.projectiles.splice(i, 1);
+          continue;
+        }
       }
 
       if (pr.fromPlayer) {
         let hit = false;
-        for (let j = 0; j < w.enemies.length; j++) {
-          const e = w.enemies[j];
-          if (e.state === 'dying') continue;
-          if (circlesOverlap(pr.x, pr.y, pr.radius, e.x, e.y, e.radius)) {
-            const knockMult = 0.2 * (1 + this.blessingRanks.copper_plating * 0.45);
-            this.damageEnemy(e, pr.damage, pr.vx * knockMult, pr.vy * knockMult);
-            if (pr.isCrit) {
-              this.spawnBurst(pr.x, pr.y, 7, '#FDE047', 65, 195, 3, 6, 0.16, 0.34, 'star');
+        let consumed = false;
+        // Player cannonballs can detonate interactive Sea Props (Powder Kegs / Venom Pods / Frost Crystals)
+        for (let s = 0; s < w.seaProps.length; s++) {
+          const prop = w.seaProps[s];
+          if (prop.fuseTimer > 0) continue;
+          if (circlesOverlap(pr.x, pr.y, pr.radius, prop.x, prop.y, prop.radius)) {
+            prop.hp -= pr.damage;
+            prop.hitFlashTimer = 0.08;
+            this.spawnBurst(pr.x, pr.y, 5, '#FDE68A', 45, 130, 2.5, 4.5, 0.12, 0.24, 'spark');
+            if (prop.hp <= 0) {
+              this.triggerSeaProp(prop);
+            } else {
+              this.sound.playHit(false, this.panAt(prop.x));
             }
             hit = true;
+            consumed = !pr.isBroadside;
             break;
           }
         }
-        if (hit && !pr.isBroadside) {
+        if (!hit) {
+          for (let j = 0; j < w.enemies.length; j++) {
+            const e = w.enemies[j];
+            if (e.state === 'dying') continue;
+            if (pr.hitEnemyIds && pr.hitEnemyIds.includes(e.id)) continue;
+            if (circlesOverlap(pr.x, pr.y, pr.radius, e.x, e.y, e.radius)) {
+              if (pr.hitEnemyIds) pr.hitEnemyIds.push(e.id);
+              const knockMult = 0.2 * (1 + this.blessingRanks.copper_plating * 0.45);
+              this.damageEnemy(e, pr.damage, pr.vx * knockMult, pr.vy * knockMult);
+              if (pr.isCrit) {
+                this.spawnBurst(pr.x, pr.y, 7, '#FDE047', 65, 195, 3, 6, 0.16, 0.34, 'star');
+              }
+              hit = true;
+              if (!pr.isBroadside && (pr.bouncesLeft ?? 0) > 0) {
+                // Ricochet toward nearest other living enemy!
+                let nextTarget: Enemy | null = null;
+                let bestD2 = 340 * 340;
+                for (let k = 0; k < w.enemies.length; k++) {
+                  const cand = w.enemies[k];
+                  if (cand.state === 'dying' || cand.id === e.id) continue;
+                  if (pr.hitEnemyIds && pr.hitEnemyIds.includes(cand.id)) continue;
+                  const d2 = distanceSq(pr.x, pr.y, cand.x, cand.y);
+                  if (d2 < bestD2) {
+                    bestD2 = d2;
+                    nextTarget = cand;
+                  }
+                }
+                if (nextTarget) {
+                  const spd = Math.hypot(pr.vx, pr.vy);
+                  const ang = Math.atan2(nextTarget.y - pr.y, nextTarget.x - pr.x);
+                  pr.vx = Math.cos(ang) * spd;
+                  pr.vy = Math.sin(ang) * spd;
+                  pr.bouncesLeft = (pr.bouncesLeft ?? 0) - 1;
+                  this.sound.playRicochet(this.panAt(pr.x));
+                  consumed = false;
+                } else {
+                  consumed = true;
+                }
+              } else if (!pr.isBroadside) {
+                consumed = true;
+              }
+              break;
+            }
+          }
+        }
+        if (consumed) {
           w.projectiles.splice(i, 1);
         }
       } else {
@@ -1796,12 +2245,13 @@ export class GameEngine {
           const hit = applyDamageToPlayer(w, pr.damage, pr.vx, pr.vy);
           if (hit) {
             this.damageFlash = 1;
+            this.tookDamageThisWave = true;
             this.sound.playPlayerHurt();
             this.spawnBurst(
               pr.x,
               pr.y,
               10,
-              pr.isSwamp ? '#A3E635' : '#EF4444',
+              pr.isArctic ? '#67E8F9' : pr.isSwamp ? '#A3E635' : '#EF4444',
               60,
               190,
               3,
@@ -1825,6 +2275,195 @@ export class GameEngine {
     }
   }
 
+  private triggerSeaProp(prop: SeaProp): void {
+    const w = this.world;
+    const idx = w.seaProps.findIndex((p) => p.id === prop.id);
+    if (idx === -1) return;
+    w.seaProps.splice(idx, 1);
+
+    this.propsTriggered += 1;
+    this.checkMedals();
+    const pan = this.panAt(prop.x);
+
+    if (prop.kind === 'keg') {
+      const blastR = 132;
+      w.hitstopTimer = Math.max(w.hitstopTimer, 0.048);
+      w.trauma = Math.min(1, w.trauma + 0.48);
+      this.sound.playKegBoom(pan);
+      this.spawnExplosion(prop.x, prop.y, 1.65, '#EF4444', false, false, true);
+      this.spawnParticle(prop.x, prop.y, 0, 0, 22, blastR * 1.05, 0.42, '#FDE047', 'ring', 0.94, 0);
+      this.spawnFloatText(prop.x, prop.y - 22, 'BOOM!', '#FDE047', 1.38);
+
+      let hits = 0;
+      for (let i = 0; i < w.enemies.length; i++) {
+        const e = w.enemies[i];
+        if (e.state === 'dying') continue;
+        if (circlesOverlap(e.x, e.y, e.radius, prop.x, prop.y, blastR)) {
+          const dx = e.x - prop.x;
+          const dy = e.y - prop.y;
+          const d = Math.hypot(dx, dy) || 1;
+          this.damageEnemy(e, 6, (dx / d) * 320, (dy / d) * 320);
+          hits++;
+        }
+      }
+      // Chain-detonate any adjacent kegs!
+      for (let s = w.seaProps.length - 1; s >= 0; s--) {
+        const other = w.seaProps[s];
+        if (circlesOverlap(other.x, other.y, other.radius, prop.x, prop.y, blastR)) {
+          this.triggerSeaProp(other);
+        }
+      }
+      if (hits > 0) this.addBroadsideCharge(hits * 6);
+    } else if (prop.kind === 'venom_pod') {
+      const poolR = 112;
+      this.sound.playVenomPop(pan);
+      w.trauma = Math.min(1, w.trauma + 0.25);
+      this.spawnBurst(prop.x, prop.y, 18, '#A3E635', 65, 220, 4, 8.5, 0.24, 0.52, 'bubble');
+      this.spawnParticle(prop.x, prop.y, 0, 0, 16, poolR, 0.36, '#BEF264', 'ring', 0.9, 0);
+      this.spawnFloatText(prop.x, prop.y - 22, 'SPORE BURST!', '#D9F99D', 1.24);
+      w.pools.push({
+        id: w.nextId++,
+        kind: 'venom',
+        x: prop.x,
+        y: prop.y,
+        radius: poolR,
+        life: 4.8,
+        maxLife: 4.8,
+        tickTimer: 0.15,
+      });
+      for (let i = 0; i < w.enemies.length; i++) {
+        const e = w.enemies[i];
+        if (e.state !== 'dying' && circlesOverlap(e.x, e.y, e.radius, prop.x, prop.y, poolR)) {
+          this.damageEnemy(e, 2, 0, 0);
+        }
+      }
+    } else {
+      // Arctic Frost Crystal freezes all nearby enemies & creates a chilled slick!
+      const frostR = 148;
+      this.sound.playFreezeShatter(pan);
+      w.hitstopTimer = Math.max(w.hitstopTimer, 0.042);
+      w.trauma = Math.min(1, w.trauma + 0.32);
+      this.spawnBurst(prop.x, prop.y, 20, '#A5F3FC', 85, 260, 4.5, 9, 0.24, 0.56, 'star');
+      this.spawnParticle(prop.x, prop.y, 0, 0, 18, frostR, 0.42, '#67E8F9', 'ring', 0.95, 0);
+      this.spawnFloatText(prop.x, prop.y - 24, 'FREEZE!', '#BAE6FD', 1.34);
+      w.pools.push({
+        id: w.nextId++,
+        kind: 'frost',
+        x: prop.x,
+        y: prop.y,
+        radius: 108,
+        life: 3.8,
+        maxLife: 3.8,
+        tickTimer: 0.4,
+      });
+      for (let i = 0; i < w.enemies.length; i++) {
+        const e = w.enemies[i];
+        if (e.state === 'dying') continue;
+        if (circlesOverlap(e.x, e.y, e.radius, prop.x, prop.y, frostR)) {
+          applyFreezeToEnemy(e, 2.5);
+          this.damageEnemy(e, 2, 0, 0);
+        }
+      }
+    }
+  }
+
+  private updateSeaProps(dt: number): void {
+    const w = this.world;
+    const p = w.player;
+    for (let i = w.seaProps.length - 1; i >= 0; i--) {
+      const prop = w.seaProps[i];
+      prop.bobPhase += dt * 2.8;
+      if (prop.hitFlashTimer > 0) prop.hitFlashTimer = Math.max(0, prop.hitFlashTimer - dt);
+      if (prop.fuseTimer > 0) {
+        prop.fuseTimer -= dt;
+        if (prop.fuseTimer <= 0) {
+          this.triggerSeaProp(prop);
+          continue;
+        }
+      }
+      // Dashing right through a sea prop immediately triggers it safely!
+      if (p.dashTimer > 0 && circlesOverlap(p.x, p.y, p.radius + 6, prop.x, prop.y, prop.radius)) {
+        this.triggerSeaProp(prop);
+      }
+    }
+  }
+
+  private updatePools(dt: number): void {
+    const w = this.world;
+    for (let i = w.pools.length - 1; i >= 0; i--) {
+      const pool = w.pools[i];
+      pool.life -= dt;
+      if (pool.life <= 0) {
+        w.pools.splice(i, 1);
+        continue;
+      }
+      pool.tickTimer -= dt;
+      if (pool.tickTimer <= 0) {
+        pool.tickTimer = pool.kind === 'venom' ? 0.55 : 0.7;
+        for (let j = 0; j < w.enemies.length; j++) {
+          const e = w.enemies[j];
+          if (e.state === 'dying') continue;
+          if (circlesOverlap(e.x, e.y, e.radius, pool.x, pool.y, pool.radius)) {
+            if (pool.kind === 'venom') {
+              this.damageEnemy(e, 1, 0, 0);
+              e.vx *= 0.65;
+              e.vy *= 0.65;
+            } else {
+              applyFreezeToEnemy(e, 0.95);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateMines(dt: number): void {
+    const w = this.world;
+    for (let i = w.mines.length - 1; i >= 0; i--) {
+      const mine = w.mines[i];
+      mine.bobPhase += dt * 4;
+      mine.life -= dt;
+      if (mine.armedTimer > 0) mine.armedTimer = Math.max(0, mine.armedTimer - dt);
+      if (mine.life <= 0) {
+        this.detonateMine(mine, i);
+        continue;
+      }
+      if (mine.armedTimer <= 0) {
+        let triggered = false;
+        for (let j = 0; j < w.enemies.length; j++) {
+          const e = w.enemies[j];
+          if (e.state !== 'dying' && circlesOverlap(e.x, e.y, e.radius, mine.x, mine.y, mine.radius + 32)) {
+            triggered = true;
+            break;
+          }
+        }
+        if (triggered) {
+          this.detonateMine(mine, i);
+        }
+      }
+    }
+  }
+
+  private detonateMine(mine: { x: number; y: number }, index: number): void {
+    const w = this.world;
+    w.mines.splice(index, 1);
+    const blastR = 92;
+    this.sound.playSplashExplosion(false, this.panAt(mine.x));
+    w.trauma = Math.min(1, w.trauma + 0.24);
+    this.spawnParticle(mine.x, mine.y, 0, 0, 14, blastR, 0.34, '#C084FC', 'ring', 0.9, 0);
+    this.spawnBurst(mine.x, mine.y, 12, '#E9D5FF', 75, 220, 3.5, 6.5, 0.18, 0.4, 'star');
+    for (let j = 0; j < w.enemies.length; j++) {
+      const e = w.enemies[j];
+      if (e.state === 'dying') continue;
+      if (circlesOverlap(e.x, e.y, e.radius, mine.x, mine.y, blastR)) {
+        const dx = e.x - mine.x;
+        const dy = e.y - mine.y;
+        const d = Math.hypot(dx, dy) || 1;
+        this.damageEnemy(e, 3 + this.blessingRanks.storm_wake, (dx / d) * 260, (dy / d) * 260);
+      }
+    }
+  }
+
   private damageEnemy(
     e: Enemy,
     damage: number,
@@ -1836,12 +2475,41 @@ export class GameEngine {
     if (e.state === 'dying') return;
 
     const boss = isBossKind(e.kind);
-    const actualDamage = boss && fromDash ? Math.min(damage, 4) : damage;
+    const frozenBonus = (e.freezeTimer ?? 0) > 0 && fromDash ? 2 : 1;
+    const rawDamage = damage * frozenBonus;
+    if (frozenBonus > 1) {
+      e.freezeTimer = 0;
+      this.sound.playFreezeShatter(this.panAt(e.x));
+      this.spawnFloatText(e.x, e.y - 30, 'SHATTER!', '#A5F3FC', 1.32);
+    }
+    const actualDamage = boss && fromDash ? Math.min(rawDamage, 5) : rawDamage;
     e.hp -= actualDamage;
     e.hitFlashTimer = 0.08;
     e.hitSquish = boss ? 0.55 : 1;
     e.vx += knockX * (boss ? 0.2 : 1);
     e.vy += knockY * (boss ? 0.2 : 1);
+
+    // Dramatic Boss Phase 2 Enrage Transition at 50% HP
+    if (boss && !e.enragedTriggered && e.hp > 0 && e.hp <= e.maxHp * 0.5) {
+      e.enragedTriggered = true;
+      w.hitstopTimer = Math.max(w.hitstopTimer, 0.08);
+      w.trauma = Math.min(1, w.trauma + 0.55);
+      this.sound.playBossPhase2();
+      this.spawnParticle(
+        e.x,
+        e.y,
+        0,
+        0,
+        e.radius * 0.8,
+        e.radius * 3.4,
+        0.55,
+        e.kind === 'boss_frost' ? '#67E8F9' : e.kind === 'boss_croc' ? '#A3E635' : '#FB923C',
+        'ring',
+        0.95,
+        0
+      );
+      this.spawnFloatText(e.x, e.y - 54, 'PHASE 2 · ENRAGED!', '#FDE047', 1.44);
+    }
 
     if (e.hp <= 0) {
       e.hp = 0;
@@ -1849,6 +2517,23 @@ export class GameEngine {
       e.deathTimer = boss ? 0.78 : 0.36;
       e.hasToken = false;
       w.enemiesDefeated += 1;
+
+      if (fromDash && this.blessingRanks.ramming_prow > 0) {
+        w.player.dashCooldown *= 0.52;
+      }
+
+      if (e.kind === 'loot_skiff') {
+        this.skiffsSunk += 1;
+        this.sound.playTreasureSink(this.panAt(e.x));
+        this.spawnConfetti(e.x, e.y, 34);
+        this.spawnBurst(e.x, e.y, 16, '#FDE047', 90, 260, 4.5, 8.5, 0.28, 0.62, 'star');
+        // Guaranteed bonus supply crate (or repair if player is low HP)!
+        const dropKind = w.player.hp <= 2 ? 'repair' : 'crate';
+        const drop = spawnPickup(w, dropKind);
+        drop.x = clamp(e.x, w.arena.wallThickness + 64, w.arena.width - w.arena.wallThickness - 64);
+        drop.y = clamp(e.y, w.arena.wallThickness + 64, w.arena.height - w.arena.wallThickness - 64);
+        this.spawnFloatText(e.x, e.y - 32, 'TREASURE! +DROP', '#FDE047', 1.38);
+      }
 
       const prevCombo = w.combo;
       const basePts = e.scoreValue + (fromDash ? 75 : 0);
@@ -1858,7 +2543,10 @@ export class GameEngine {
       if (w.combo > this.maxCombo) this.maxCombo = w.combo;
       w.comboTimer = PLAYER_CONSTANTS.comboDuration;
       w.comboBurstSeq += 1;
-      this.addBroadsideCharge(boss ? 45 : e.kind === 'bruiser' ? 18 : e.kind === 'mortar' ? 15 : 10);
+      this.addBroadsideCharge(
+        boss ? 45 : e.kind === 'loot_skiff' ? 30 : e.kind === 'bruiser' ? 18 : e.kind === 'mortar' ? 15 : 10
+      );
+      this.checkMedals();
 
       if (w.combo >= 2) {
         const tier = getComboTier(w.combo);
@@ -2053,6 +2741,72 @@ export class GameEngine {
         e.vy *= Math.exp(-6 * dt);
         if (e.deathTimer <= 0) {
           w.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Frost crystal freeze status slows/halts movement & delays attacks
+      if ((e.freezeTimer ?? 0) > 0) {
+        e.freezeTimer = Math.max(0, (e.freezeTimer ?? 0) - dt);
+        e.vx *= Math.exp(-7 * dt);
+        e.vy *= Math.exp(-7 * dt);
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        const fClamp = clampInsideArena(e.x, e.y, e.radius, w.arena);
+        e.x = fClamp.x;
+        e.y = fClamp.y;
+        continue;
+      }
+
+      // Golden Loot Skiff flees swiftly around the harbor basin dropping coin glints!
+      if (e.kind === 'loot_skiff') {
+        e.escapeTimer = (e.escapeTimer ?? 12) - dt;
+        if (Math.random() < 0.35) {
+          this.spawnParticle(
+            e.x - Math.cos(e.angle) * 18,
+            e.y - Math.sin(e.angle) * 18,
+            (Math.random() - 0.5) * 28,
+            (Math.random() - 0.5) * 28,
+            4.5,
+            0.8,
+            0.42,
+            '#FDE047',
+            'star',
+            0.9,
+            1.8,
+            Math.random() * Math.PI,
+            9
+          );
+        }
+        const tx = e.targetX - e.x;
+        const ty = e.targetY - e.y;
+        const td = Math.hypot(tx, ty);
+        if (td < 90) {
+          // Pick a fresh far corner to dash across
+          e.targetX = e.x < w.arena.width * 0.5 ? w.arena.width - w.arena.wallThickness - 95 : w.arena.wallThickness + 95;
+          e.targetY = e.y < w.arena.height * 0.5 ? w.arena.height - w.arena.wallThickness - 95 : w.arena.wallThickness + 95;
+        }
+        const spd = ENEMY_SPECS.loot_skiff.speed;
+        const desiredVx = (tx / (td || 1)) * spd;
+        const desiredVy = (ty / (td || 1)) * spd;
+        e.vx += (desiredVx - e.vx) * (1 - Math.exp(-4.5 * dt));
+        e.vy += (desiredVy - e.vy) * (1 - Math.exp(-4.5 * dt));
+        e.angle = angleLerp(e.angle, Math.atan2(e.vy, e.vx), 1 - Math.exp(-7 * dt));
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        const lc = clampInsideArena(e.x, e.y, e.radius, w.arena);
+        e.x = lc.x;
+        e.y = lc.y;
+        if (e.escapeTimer <= 0) {
+          this.spawnBurst(e.x, e.y, 8, '#FDE047', 40, 120, 3, 6, 0.2, 0.45, 'spark');
+          this.spawnFloatText(e.x, e.y - 20, 'ESCAPED!', '#FEF3C7', 1.1);
+          w.enemies.splice(i, 1);
+          continue;
+        }
+        // Allow player Wake Dash to smash the fleeing Loot Skiff without taking contact damage
+        const skiffRamBonus = p.dashTimer > 0 ? getDashHitRadiusBonus(this.blessingRanks.ramming_prow) : 0;
+        if (p.dashTimer > 0 && circlesOverlap(p.x, p.y, p.radius + skiffRamBonus, e.x, e.y, e.radius)) {
+          this.damageEnemy(e, getDashSmashDamage(this.blessingRanks.ramming_prow), p.dashDirX * 220, p.dashDirY * 220, true);
         }
         continue;
       }
@@ -2731,7 +3485,7 @@ export class GameEngine {
             e.state = 'recover';
             e.stateTimer = 0.45;
             e.hasToken = false;
-            this.fireRammerFlankBurst(e, isSwamp, diff.projectileSpeedMult);
+            this.fireRammerFlankBurst(e, isSwamp, diff.projectileSpeedMult, isArctic);
           }
         } else if (e.state === 'recover') {
           e.vx *= Math.exp(-6.5 * dt);
@@ -3003,10 +3757,12 @@ export class GameEngine {
         this.spawnBurst(e.x, e.y, 10, '#E8F8F5', 40, 140, 2.5, 5.5, 0.16, 0.34, 'circle');
       }
 
-      // Check collision with player
-      if (circlesOverlap(p.x, p.y, p.radius, e.x, e.y, e.radius)) {
+      // Check collision with player (wider hit radius with Iron Ram blessing!)
+      const ramBonus = p.dashTimer > 0 ? getDashHitRadiusBonus(this.blessingRanks.ramming_prow) : 0;
+      if (circlesOverlap(p.x, p.y, p.radius + ramBonus, e.x, e.y, e.radius)) {
         if (p.dashTimer > 0) {
-          this.damageEnemy(e, 2, p.dashDirX * 260, p.dashDirY * 260, true);
+          const smashDmg = getDashSmashDamage(this.blessingRanks.ramming_prow);
+          this.damageEnemy(e, smashDmg, p.dashDirX * 260, p.dashDirY * 260, true);
           if (isBossKind(e.kind)) {
             // Bounce player cleanly off boss hull on dash ram
             p.dashTimer = 0;
@@ -3018,6 +3774,7 @@ export class GameEngine {
           const hit = applyDamageToPlayer(w, 1, p.x - e.x, p.y - e.y);
           if (hit) {
             this.damageFlash = 1;
+            this.tookDamageThisWave = true;
             const crocBite =
               isSwamp && (e.kind === 'drifter' || e.kind === 'rammer' || e.kind === 'boss_croc');
             if (e.kind === 'viper') {
@@ -3127,7 +3884,7 @@ export class GameEngine {
     const w = this.world;
     const p = w.player;
     const isSwamp = w.worldId === 'swamp';
-    const blastRadius = isSwamp ? 104 : 92;
+    const blastRadius = getBomberBlastRadius(w.worldId);
 
     w.trauma = Math.min(1, w.trauma + 0.42);
     if (!fromKill) {
@@ -3153,6 +3910,7 @@ export class GameEngine {
       const hit = applyDamageToPlayer(w, 1, p.x - e.x, p.y - e.y);
       if (hit) {
         this.damageFlash = 1;
+        this.tookDamageThisWave = true;
         this.sound.playPlayerHurt();
         this.spawnFloatText(p.x, p.y - 24, '-1 Hull', '#FCA5A5', 1.15);
         this.emitHud(true);
@@ -3187,20 +3945,22 @@ export class GameEngine {
         if (hz.telegraphTimer <= 0) {
           hz.exploded = true;
           const isSwamp = w.worldId === 'swamp';
+          const isArctic = w.worldId === 'arctic';
           this.sound.playSplashExplosion(false, this.panAt(hz.x));
           w.trauma = Math.min(1, w.trauma + 0.26);
-          this.spawnParticle(hz.x, hz.y, 0, 0, 14, 34, 0.14, isSwamp ? '#D9F99D' : '#FFFBE6', 'flash', 0.95, 0, Math.random() * Math.PI);
-          this.spawnBurst(hz.x, hz.y, 16, isSwamp ? '#BEF264' : '#BAE6FD', 90, 270, 4.5, 8.5, 0.26, 0.5, 'droplet');
-          this.spawnBurst(hz.x, hz.y, 8, isSwamp ? '#ECFCCB' : '#FFFFFF', 60, 200, 3.5, 7, 0.24, 0.48, 'bubble');
-          this.spawnBurst(hz.x, hz.y, 6, isSwamp ? '#4D7C0F' : '#64748B', 30, 110, 7, 13, 0.34, 0.58, 'smoke');
-          this.spawnBurst(hz.x, hz.y, 8, isSwamp ? '#FEF08A' : '#FB923C', 95, 230, 3, 5.5, 0.16, 0.32, 'spark');
+          this.spawnParticle(hz.x, hz.y, 0, 0, 14, 34, 0.14, isArctic ? '#E0F2FE' : isSwamp ? '#D9F99D' : '#FFFBE6', 'flash', 0.95, 0, Math.random() * Math.PI);
+          this.spawnBurst(hz.x, hz.y, 16, isArctic ? '#7DD3FC' : isSwamp ? '#BEF264' : '#BAE6FD', 90, 270, 4.5, 8.5, 0.26, 0.5, 'droplet');
+          this.spawnBurst(hz.x, hz.y, 8, isArctic ? '#F0F9FF' : isSwamp ? '#ECFCCB' : '#FFFFFF', 60, 200, 3.5, 7, 0.24, 0.48, 'bubble');
+          this.spawnBurst(hz.x, hz.y, 6, isArctic ? '#1E3A5F' : isSwamp ? '#4D7C0F' : '#64748B', 30, 110, 7, 13, 0.34, 0.58, 'smoke');
+          this.spawnBurst(hz.x, hz.y, 8, isArctic ? '#A5F3FC' : isSwamp ? '#FEF08A' : '#FB923C', 95, 230, 3, 5.5, 0.16, 0.32, 'spark');
           this.spawnParticle(hz.x, hz.y, 0, 0, hz.radius * 0.35, hz.radius * 1.15, 0.34, '#FFFFFF', 'ring', 0.88, 0);
-          this.spawnParticle(hz.x, hz.y, 0, 0, hz.radius * 0.52, hz.radius * 1.4, 0.52, isSwamp ? '#A3E635' : '#7DD3FC', 'ring', 0.5, 0);
+          this.spawnParticle(hz.x, hz.y, 0, 0, hz.radius * 0.52, hz.radius * 1.4, 0.52, isArctic ? '#38BDF8' : isSwamp ? '#A3E635' : '#7DD3FC', 'ring', 0.5, 0);
 
           if (circlesOverlap(p.x, p.y, p.radius, hz.x, hz.y, hz.radius * 0.88)) {
             const hit = applyDamageToPlayer(w, 1, p.x - hz.x, p.y - hz.y);
             if (hit) {
               this.damageFlash = 1;
+              this.tookDamageThisWave = true;
               this.sound.playPlayerHurt();
               this.spawnFloatText(p.x, p.y - 24, '-1 Hull', '#FCA5A5', 1.15);
               this.emitHud(true);
@@ -3250,6 +4010,8 @@ export class GameEngine {
       }
 
       if (circlesOverlap(p.x, p.y, p.radius + 8, pk.x, pk.y, pk.radius)) {
+        this.pickupsCollected += 1;
+        this.checkMedals();
         if (pk.kind === 'beacon') {
           w.beaconsCollected += 1;
           w.combo = Math.min(PLAYER_CONSTANTS.maxCombo, w.combo + 1);
@@ -3393,6 +4155,7 @@ export class GameEngine {
         duration: POWERUP_DURATIONS.speed,
       });
     }
+    const effStats = getEffectivePlayerMoveStats(p, this.blessingRanks.gale_sails);
     return {
       phase: w.phase as GamePhase,
       worldId: w.worldId,
@@ -3408,11 +4171,12 @@ export class GameEngine {
       comboProgress:
         w.combo > 1 ? clamp(w.comboTimer / PLAYER_CONSTANTS.comboDuration, 0, 1) : 0,
       comboBurstSeq: w.comboBurstSeq,
-      dashReadyRatio: clamp(1 - p.dashCooldown / PLAYER_CONSTANTS.dashCooldown, 0, 1),
+      dashReadyRatio: clamp(1 - p.dashCooldown / Math.max(0.2, effStats.dashCooldown), 0, 1),
       broadsideCharge: Math.round(this.broadsideCharge),
       broadsideReady: this.broadsideCharge >= 100,
       perfectDodges: this.perfectDodges,
       draftChoices: this.draftChoices,
+      draftRerollsLeft: this.draftRerollsLeft,
       blessingRanks: { ...this.blessingRanks },
       totalBlessings: getTotalBlessingCount(this.blessingRanks),
       enemiesRemaining: alive + w.spawnQueue.length,
@@ -3428,9 +4192,20 @@ export class GameEngine {
       musicVolume: this.sound.getMusicVolume(),
       screenShakeEnabled: this.screenShakeEnabled,
       screenShakeIntensity: this.screenShakeIntensity,
+      autoFire: this.autoFire,
+      locale: this.locale,
       runTimeSec: Math.round(w.runTimeSec),
       enemiesDefeated: w.enemiesDefeated,
       beaconsCollected: w.beaconsCollected,
+      propsTriggered: this.propsTriggered,
+      skiffsSunk: this.skiffsSunk,
+      broadsidesFired: this.broadsidesFired,
+      unlockedMedals: [...this.meta.unlockedMedals],
+      newMedalsThisRun: [...this.newMedalsThisRun],
+      medalToast: this.medalToast,
+      topRuns: this.meta.topRuns,
+      lifetime: { ...this.meta.lifetime },
+      runRank: this.runRank,
       isNewBest: w.isNewBest,
       damageFlash: this.damageFlash,
       canReviveWithAd: canOfferRewardedRevive({

@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react';
-import { getComboArcPoint, getComboTier } from '../game/rules';
+import { getTranslations } from '../game/i18n';
+import { getComboArcPoint, getComboTier, getWorldLocalWave } from '../game/rules';
 import { ActivePowerUpSnapshot, HudSnapshot, PowerUpKind } from '../game/types';
+import { BLESSING_DEFS } from '../game/upgrades';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -202,8 +204,10 @@ function UtilityButtons({
 }
 
 function ScoreCluster({ hud }: { hud: HudSnapshot }) {
+  const t = getTranslations(hud.locale);
   const accent =
     hud.worldId === 'arctic' ? '#38BDF8' : hud.worldId === 'swamp' ? '#A3E635' : '#F0B446';
+  const localWave = getWorldLocalWave(hud.wave);
   return (
     <div className="flex items-center gap-2.5 sm:gap-3 px-3 sm:px-4 py-1 sm:py-1.5 rounded-lg bg-[#082430]/82 border-2 border-[#162932] shadow-[0_2px_0_#162932,inset_0_1px_0_rgba(255,248,220,0.14)] leading-none">
       <div
@@ -212,7 +216,7 @@ function ScoreCluster({ hud }: { hud: HudSnapshot }) {
           hud.score > 0 ? 'animate-score-pop' : ''
         }`}
         data-testid="hud-score"
-        aria-label={`Score ${hud.score}`}
+        aria-label={`${t.score} ${hud.score}`}
       >
         {hud.score.toLocaleString()}
       </div>
@@ -229,20 +233,54 @@ function ScoreCluster({ hud }: { hud: HudSnapshot }) {
         >
           {hud.worldName}
         </span>
-        <span
-          className="text-[11px] sm:text-xs font-extrabold tracking-wide uppercase text-[#F6FBF9]"
-          data-testid="hud-wave"
-        >
-          Wave {hud.wave}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span
+            className="text-[11px] sm:text-xs font-extrabold tracking-wide uppercase text-[#F6FBF9]"
+            data-testid="hud-wave"
+          >
+            {t.wave} {hud.wave}
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-[3px]" aria-hidden="true">
+            {Array.from({ length: 10 }).map((_, idx) => {
+              const step = idx + 1;
+              const isBoss = step === 10;
+              const isMini = step === 5;
+              const isDraft = step === 3 || step === 6;
+              const done = step < localWave;
+              const cur = step === localWave;
+              return (
+                <span
+                  key={step}
+                  className="rounded-full"
+                  style={{
+                    width: isBoss ? 6.5 : isMini ? 5.5 : 4.5,
+                    height: isBoss ? 6.5 : isMini ? 5.5 : 4.5,
+                    backgroundColor: cur
+                      ? accent
+                      : done
+                        ? 'rgba(246, 251, 249, 0.72)'
+                        : isBoss
+                          ? 'rgba(230, 83, 69, 0.45)'
+                          : isMini || isDraft
+                            ? 'rgba(253, 224, 71, 0.36)'
+                            : 'rgba(246, 251, 249, 0.18)',
+                    boxShadow: cur ? `0 0 5px ${accent}` : undefined,
+                  }}
+                />
+              );
+            })}
+          </span>
+        </div>
       </div>
     </div>
   );
 }
 
 function BossBar({ hud }: { hud: HudSnapshot }) {
+  const t = getTranslations(hud.locale);
   if (!hud.bossName || hud.bossMaxHp <= 0) return null;
   const pct = Math.max(0, Math.min(1, hud.bossHp / hud.bossMaxHp));
+  const isPhase2 = pct <= 0.5 && !hud.bossName.startsWith('MINI-BOSS');
   return (
     <div
       className="w-[min(19rem,56vw)] sm:w-72 lg:w-80 px-2.5 py-1 rounded-lg bg-[#14100C]/88 border-2 border-[#162932] shadow-[0_2px_0_#162932]"
@@ -253,8 +291,15 @@ function BossBar({ hud }: { hud: HudSnapshot }) {
       aria-valuemax={hud.bossMaxHp}
       aria-valuenow={hud.bossHp}
     >
-      <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase text-[#FEF3C7] mb-0.5 tabular-nums">
-        <span className="truncate">{hud.bossName}</span>
+      <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase text-[#FEF3C7] mb-0.5 tabular-nums gap-2">
+        <span className="truncate inline-flex items-center gap-1.5">
+          <span className="truncate">{hud.bossName}</span>
+          {isPhase2 && (
+            <span className="px-1.5 py-px rounded bg-[#EF4444] text-[#FFFFFF] text-[8px] tracking-widest shrink-0">
+              {t.phase2}
+            </span>
+          )}
+        </span>
         <span>
           {hud.bossHp}/{hud.bossMaxHp}
         </span>
@@ -493,7 +538,9 @@ export function GameHud({
   onTouchDash,
   onTriggerBroadside,
 }: GameHudProps) {
+  const t = getTranslations(hud.locale);
   const isCritical = hud.hp <= 1;
+  const highCombo = hud.combo >= 6 && hud.phase === 'playing';
   const dashReady = hud.dashReadyRatio >= 0.99;
   const broadPct = Math.max(0, Math.min(1, hud.broadsideCharge / 100));
 
@@ -519,6 +566,20 @@ export function GameHud({
           />
         )}
 
+        {/* Subtle fiery edge glow on high combos (6x–8x) */}
+        {highCombo && !isCritical && (
+          <div
+            className="fixed inset-0 pointer-events-none transition-opacity duration-200"
+            style={{
+              boxShadow:
+                hud.combo >= 8
+                  ? 'inset 0 0 88px rgba(244, 63, 94, 0.24)'
+                  : 'inset 0 0 72px rgba(249, 115, 22, 0.18)',
+            }}
+            aria-hidden="true"
+          />
+        )}
+
         {/* Damage hit edge flash */}
         {hud.damageFlash > 0.02 && (
           <div
@@ -528,6 +589,31 @@ export function GameHud({
             }}
             aria-hidden="true"
           />
+        )}
+
+        {/* Medal unlocked toast notification */}
+        {hud.medalToast && (
+          <div
+            className="fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-4 py-2 rounded-xl border-2 border-[#182B33] bg-[#0B2A35]/95 shadow-[0_4px_0_#162932] flex items-center gap-2.5 animate-combo-pop"
+            data-testid="medal-toast"
+          >
+            <span
+              className="w-7 h-7 rounded-full border-2 border-[#162932] flex items-center justify-center shrink-0"
+              style={{ backgroundColor: hud.medalToast.accent }}
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-[#14252E]">
+                <path d="M12 2l2.6 6.4L21 10l-5 4.4L17.4 21 12 17.4 6.6 21 8 14.4 3 10l6.4-1.6L12 2z" />
+              </svg>
+            </span>
+            <div className="leading-tight">
+              <div className="text-[9px] font-extrabold uppercase tracking-[0.14em] text-[#FDE047]">
+                {t.medalUnlocked}
+              </div>
+              <div className="text-xs font-extrabold text-[#F6FBF9]">
+                {hud.locale === 'tr' ? hud.medalToast.nameTr : hud.medalToast.name}
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Ultra-slim Top HUD Ribbon (strictly above arena water on desktop/landscape) */}
@@ -652,7 +738,7 @@ export function GameHud({
                         hud.broadsideReady ? 'text-[#FDE047]' : 'text-[#FED7AA]/90'
                       }`}
                     >
-                      {hud.broadsideReady ? 'Blast [E]' : 'Blast'}
+                      {hud.broadsideReady ? t.blastReady : t.blast}
                     </span>
                     <div className="w-14 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
                       <div
@@ -673,7 +759,7 @@ export function GameHud({
                   data-testid="slowed-indicator"
                 >
                   <div className="text-[10px] font-extrabold tracking-wider uppercase text-[#86EFAC] leading-none">
-                    {hud.worldId === 'arctic' ? 'Chilled' : 'Slowed'}
+                    {hud.worldId === 'arctic' ? t.chilled : t.slowed}
                   </div>
                   <div className="mt-1 w-full h-1 rounded-full bg-[#061820] overflow-hidden">
                     <div
@@ -705,7 +791,7 @@ export function GameHud({
 
         {/* Transient Wave Announcement */}
         {hud.waveBanner && (
-          <div className="mt-8 sm:mt-4 mb-auto flex justify-center px-4 text-center pointer-events-none">
+          <div className="mt-20 sm:mt-8 mb-auto flex justify-center px-4 text-center pointer-events-none">
             <div className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold text-[#FDE68A] hud-text-shadow tracking-tight">
               {hud.waveBanner}
             </div>
@@ -726,19 +812,32 @@ export function GameHud({
               <div className="flex items-center gap-2 text-[11px] sm:text-xs font-extrabold tracking-wider uppercase text-[#EDF9F8]/95 hud-text-shadow tabular-nums">
                 <span>
                   {hud.enemiesRemaining > 0
-                    ? `${hud.enemiesRemaining} Left`
+                    ? `${hud.enemiesRemaining} ${t.left}`
                     : hud.worldId === 'arctic'
-                      ? 'Glacier Clear'
+                      ? t.glacierClear
                       : hud.worldId === 'swamp'
-                        ? 'Bayou Clear'
-                        : 'Cove Clear'}
+                        ? t.bayouClear
+                        : t.coveClear}
                 </span>
                 {hud.totalBlessings > 0 && (
                   <span
-                    className="text-[#FDE68A]"
+                    className="inline-flex items-center gap-1 text-[#FDE68A]"
                     data-testid="hud-blessings-count"
                   >
-                    · {hud.totalBlessings} {hud.totalBlessings === 1 ? 'Upgrade' : 'Upgrades'}
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-0.5">
+                      {BLESSING_DEFS.filter((b) => (hud.blessingRanks[b.id] ?? 0) > 0).map((b) => (
+                        <span
+                          key={b.id}
+                          title={`${hud.locale === 'tr' ? b.nameTr : b.name} ${hud.blessingRanks[b.id]}/${b.maxRank}`}
+                          className="w-2.5 h-2.5 rounded-sm border border-[#162932]"
+                          style={{ backgroundColor: b.accent }}
+                        />
+                      ))}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {hud.totalBlessings} {hud.totalBlessings === 1 ? t.upgrade : t.upgrades}
+                    </span>
                   </span>
                 )}
               </div>

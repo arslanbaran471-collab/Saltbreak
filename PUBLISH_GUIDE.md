@@ -53,12 +53,15 @@ Sunlit arcade naval action! Dodge incoming fire, chain combos, unlock Captain's 
 **Full Description (EN):**  
 Take command of your wooden sloop in **Saltbreak**, a fast-paced HTML5 harbor arena shooter. Sail across three distinct worlds—**Pirate Cove**, **Bayou Swamp**, and **Antarctic Drift**—each packed with unique enemies, venomous sea serpents, artillery mortars, and multi-phase bosses.
 
-- Crisp arcade controls (`WASD`/Arrows, `Space` Dash, Click/`F` Fire, `E` Harbor Broadside Blast)
-- Mobile touch joystick & action buttons included
-- Captain's Blessings roguelite upgrades between waves
-- Shipyard cosmetics & S/A/B/C run grading
-- Accessible Pause controls: separate SFX/Music volume sliders & Screen Shake intensity toggle
-- 100% offline-friendly procedural audio and canvas visuals
+- Crisp arcade controls (`WASD`/Arrows, `Space` Dash, Click/`F` Fire, `E` Harbor Broadside Blast, `R` Reroll during Blessing draft)
+- Mobile touch joystick & action buttons included + optional Auto-Fire accessibility toggle
+- Interactive tactical Sea Props in every world (Powder Kegs, Venom Pods, Frost Crystals with freeze & shatter bonus)
+- Golden Loot Skiff treasure events on waves 4, 8, 14, 18, ...
+- 10 Captain's Blessings roguelite upgrades with 1 free reroll per draft & live build chips
+- Captain's Log with 12 unlockable medals, lifetime stats, Top 5 voyages ledger, and medal-exclusive Shipyard cosmetics
+- Live EN / TR language toggle & Shipyard locked-item preview
+- Accessible Pause controls: separate SFX/Music volume sliders, Screen Shake intensity toggle, Auto-Fire & active build overview
+- 100% offline-friendly procedural audio (with dynamic boss war-drums) and canvas visuals
 
 **Kısa Açıklama (TR):**  
 Güneşli denizlerde hızlı tempolu tekne savaşı! Ateşlerden sıyrıl, kombo yap, Captain's Blessings yükseltmeleriyle güçlen ve Pirate Cove, Bayou Swamp ile Antarctic Drift'in zorlu bosslarına meydan oku.

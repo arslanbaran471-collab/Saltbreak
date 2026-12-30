@@ -299,7 +299,7 @@ export class SoundEffects {
   }
 
   /** Called once per tick for world-themed background music + ambient surf/calls (musicBus) */
-  tickAmbience(dt: number, worldOrSwamp: WorldId | boolean, isPlaying: boolean): void {
+  tickAmbience(dt: number, worldOrSwamp: WorldId | boolean, isPlaying: boolean, bossActive = false): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running' || this.musicVolume <= 0.001) return;
 
     const worldId: WorldId =
@@ -310,8 +310,9 @@ export class SoundEffects {
     // Procedural background music pulse (runs gently in title, play, and pause so sliders give live feedback)
     this.musicStepTimer -= dt;
     if (this.musicStepTimer <= 0) {
-      this.playMusicBeat(worldId, isPlaying);
-      this.musicStepTimer = isArctic ? 0.52 : isSwamp ? 0.48 : 0.42;
+      this.playMusicBeat(worldId, isPlaying, bossActive);
+      const baseStep = isArctic ? 0.52 : isSwamp ? 0.48 : 0.42;
+      this.musicStepTimer = bossActive ? baseStep * 0.86 : baseStep;
     }
 
     this.ambientWaveTimer -= dt;
@@ -338,13 +339,22 @@ export class SoundEffects {
   }
 
   /** Multi-layered procedural nautical / bayou / polar soundtrack routed to musicBus */
-  private playMusicBeat(worldId: WorldId, isPlaying: boolean): void {
+  private playMusicBeat(worldId: WorldId, isPlaying: boolean, bossActive = false): void {
     const out = this.getMusicOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
     const step = this.musicStep % 16;
     this.musicStep = (this.musicStep + 1) % 16;
-    const level = isPlaying ? 1.0 : 0.72;
+    const level = isPlaying ? (bossActive ? 1.15 : 1.0) : 0.72;
+
+    // Subtle driving war-drum pulse during Boss & Mini-Boss encounters
+    if (bossActive && isPlaying && step % 2 === 0) {
+      const kick = step % 4 === 0;
+      this.playTone('sine', kick ? 102 : 76, kick ? 38 : 42, now, 0.16, (kick ? 0.088 : 0.045), {
+        attack: 0.004,
+        channel: 'music',
+      });
+    }
 
     if (worldId === 'cove') {
       // Sunlit D-major nautical marimba, harmony pluck, warm bass, and crisp rope-click percussion
@@ -1148,5 +1158,111 @@ export class SoundEffects {
       });
     });
     this.playNoiseBurst(now, 0.42, 'highpass', 1800, 5200, 1.1, 0.12, 0.008, pan, 0.48);
+  }
+
+  /** Massive splintering barrel explosion for Pirate Cove Powder Kegs */
+  playKegBoom(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', 142, 26, now, 0.56, 0.26, { attack: 0.003, pan, wet: 0.38 });
+    this.playTone('sawtooth', 98, 32, now, 0.36, 0.11, {
+      attack: 0.004,
+      pan,
+      filterFreq: 380,
+      wet: 0.28,
+    });
+    this.playNoiseBurst(now, 0.44, 'lowpass', 1650, 175, 0.85, 0.2, 0.003, pan, 0.34);
+    this.playNoiseBurst(now + 0.06, 0.24, 'bandpass', 2200, 620, 1.6, 0.085, 0.008, pan, 0.26);
+  }
+
+  /** Juicy bubbling marsh burst when a Bayou Venom Pod pops */
+  playVenomPop(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', 220, 540, now, 0.14, 0.12, { attack: 0.006, pan, wet: 0.28 });
+    this.playTone('sine', 420, 140, now + 0.06, 0.24, 0.1, { attack: 0.008, pan, wet: 0.32 });
+    this.playNoiseBurst(now + 0.02, 0.28, 'bandpass', 960, 320, 1.4, 0.085, 0.015, pan, 0.3);
+  }
+
+  /** Crystalline crack & chime when shattering an Arctic Frost Crystal */
+  playFreezeShatter(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [1046.5, 1318.5, 1567.98, 2093.0].forEach((f, i) => {
+      this.playTone('triangle', f, f * 0.94, now + i * 0.016, 0.28, 0.06, {
+        attack: 0.002,
+        pan: pan + (i - 1.5) * 0.14,
+        wet: 0.52,
+      });
+    });
+    this.playNoiseBurst(now, 0.26, 'highpass', 2600, 5600, 1.2, 0.11, 0.003, pan, 0.42);
+  }
+
+  /** Crisp iron ping when a Ricochet Shot bounces off a wall or hull */
+  playRicochet(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const f = this.pitchJitter(1180, 0.1);
+    this.playTone('sine', f, f * 1.42, now, 0.09, 0.055, { attack: 0.002, pan, wet: 0.24 });
+    this.playTone('triangle', f * 0.5, f * 0.78, now, 0.06, 0.03, { attack: 0.002, pan, wet: 0.18 });
+  }
+
+  /** Soft heavy plop when dropping a Storm Wake depth mine */
+  playMineDeploy(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sine', 240, 88, now, 0.11, 0.072, { attack: 0.004, pan, wet: 0.2 });
+    this.playNoiseBurst(now + 0.02, 0.09, 'bandpass', 720, 320, 1.5, 0.04, 0.008, pan, 0.18);
+  }
+
+  /** Golden brass triad fanfare when unlocking a Captain's Log medal */
+  playMedalUnlock(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      this.playTone('triangle', f, f, now + i * 0.065, 0.42, 0.078, {
+        attack: 0.005,
+        pan: (i - 1.5) * 0.16,
+        wet: 0.48,
+      });
+    });
+  }
+
+  /** Cascading coin spill jingle when sinking the Golden Loot Skiff */
+  playTreasureSink(pan = 0): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [783.99, 987.77, 1174.66, 1318.51, 1567.98].forEach((f, i) => {
+      this.playTone('sine', f, f * 1.01, now + i * 0.048, 0.26, 0.072, {
+        attack: 0.003,
+        pan: pan + (i - 2) * 0.12,
+        wet: 0.4,
+      });
+    });
+  }
+
+  /** Dramatic horn + ascending dissonance when a Boss enters Phase 2 */
+  playBossPhase2(): void {
+    const out = this.getOutput();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone('sawtooth', 82.41, 110.0, now, 0.72, 0.11, {
+      attack: 0.04,
+      filterFreq: 380,
+      wet: 0.48,
+    });
+    this.playTone('sawtooth', 123.47, 164.81, now + 0.06, 0.65, 0.08, {
+      attack: 0.05,
+      filterFreq: 520,
+      wet: 0.48,
+    });
+    this.playNoiseBurst(now, 0.5, 'bandpass', 420, 1250, 1.1, 0.09, 0.04, 0, 0.4);
   }
 }

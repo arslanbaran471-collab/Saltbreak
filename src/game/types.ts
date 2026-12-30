@@ -1,3 +1,5 @@
+import { LifetimeStats, MedalDef, MedalId, RunRecord } from './achievements';
+import { Locale } from './i18n';
 import { BlessingDef, BlessingRanks } from './upgrades';
 
 export type WorldId = 'cove' | 'swamp' | 'arctic';
@@ -15,6 +17,7 @@ export type EnemyKind =
   | 'corsair'
   | 'shaman'
   | 'cryo'
+  | 'loot_skiff'
   | 'boss_galleon'
   | 'boss_croc'
   | 'boss_frost';
@@ -93,6 +96,9 @@ export interface Enemy {
   jawOpen: number;
   bossPattern: number;
   isMiniBoss?: boolean;
+  freezeTimer?: number;
+  enragedTriggered?: boolean;
+  escapeTimer?: number;
 }
 
 export interface Projectile {
@@ -111,6 +117,45 @@ export interface Projectile {
   isCrit?: boolean;
   isBroadside?: boolean;
   grazed?: boolean;
+  hitEnemyIds?: number[];
+  bouncesLeft?: number;
+}
+
+export type SeaPropKind = 'keg' | 'venom_pod' | 'frost_crystal';
+
+export interface SeaProp {
+  id: number;
+  kind: SeaPropKind;
+  x: number;
+  y: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  bobPhase: number;
+  hitFlashTimer: number;
+  fuseTimer: number; // >0 once damaged/triggered and sizzling before boom
+}
+
+export interface ActivePool {
+  id: number;
+  kind: 'venom' | 'frost';
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickTimer: number;
+}
+
+export interface WaterMine {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  armedTimer: number;
+  bobPhase: number;
 }
 
 export interface HazardZone {
@@ -230,6 +275,7 @@ export interface HudSnapshot {
   broadsideReady: boolean;
   perfectDodges: number;
   draftChoices: BlessingDef[];
+  draftRerollsLeft: number;
   blessingRanks: BlessingRanks;
   totalBlessings: number;
   enemiesRemaining: number;
@@ -244,9 +290,20 @@ export interface HudSnapshot {
   musicVolume: number; // 0..1
   screenShakeEnabled: boolean;
   screenShakeIntensity: number; // 0..1
+  autoFire: boolean;
+  locale: Locale;
   runTimeSec: number;
   enemiesDefeated: number;
   beaconsCollected: number;
+  propsTriggered: number;
+  skiffsSunk: number;
+  broadsidesFired: number;
+  unlockedMedals: MedalId[];
+  newMedalsThisRun: MedalId[];
+  medalToast: MedalDef | null;
+  topRuns: RunRecord[];
+  lifetime: LifetimeStats;
+  runRank: number | null;
   isNewBest: boolean;
   damageFlash: number; // 0..1
   canReviveWithAd: boolean;
@@ -269,6 +326,9 @@ export interface WorldState {
   projectiles: Projectile[];
   hazards: HazardZone[];
   pickups: Pickup[];
+  seaProps: SeaProp[];
+  pools: ActivePool[];
+  mines: WaterMine[];
   score: number;
   bestScore: number;
   bestWave: number;

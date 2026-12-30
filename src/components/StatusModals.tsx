@@ -1,5 +1,8 @@
+import { MEDAL_MAP } from '../game/achievements';
+import { getNextUnlockGoal } from '../game/cosmetics';
+import { getTranslations } from '../game/i18n';
 import { HudSnapshot } from '../game/types';
-import { calculateRunGrade } from '../game/upgrades';
+import { BLESSING_DEFS, calculateRunGrade } from '../game/upgrades';
 
 interface PauseModalProps {
   hud: HudSnapshot;
@@ -11,6 +14,8 @@ interface PauseModalProps {
   onToggleMute: () => void;
   onToggleScreenShake: () => void;
   onSetScreenShakeIntensity: (intensity: number) => void;
+  onToggleAutoFire: () => void;
+  onToggleLocale: () => void;
 }
 
 export function PauseModal({
@@ -23,11 +28,15 @@ export function PauseModal({
   onToggleMute,
   onToggleScreenShake,
   onSetScreenShakeIntensity,
+  onToggleAutoFire,
+  onToggleLocale,
 }: PauseModalProps) {
+  const t = getTranslations(hud.locale);
   const sfxPct = Math.round(hud.sfxVolume * 100);
   const musicPct = Math.round(hud.musicVolume * 100);
   const shakePct = Math.round(hud.screenShakeIntensity * 100);
   const shakeActive = hud.screenShakeEnabled && shakePct > 0;
+  const equippedBlessings = BLESSING_DEFS.filter((b) => (hud.blessingRanks[b.id] ?? 0) > 0);
 
   return (
     <div
@@ -42,17 +51,17 @@ export function PauseModal({
           id="pause-title"
           className="font-display text-3xl font-extrabold tracking-tight text-[#14252E]"
         >
-          Paused
+          {t.paused}
         </h2>
         <p className="mt-1 text-xs font-semibold tracking-wider uppercase text-[#4B616A] tabular-nums">
-          {hud.worldName} · Wave {hud.wave} · {hud.score.toLocaleString()}
+          {hud.worldName} · {t.wave} {hud.wave} · {hud.score.toLocaleString()}
         </p>
 
         {/* Granular Audio Controls */}
         <div className="mt-4 rounded-lg bg-[#FFFFFF] border-2 border-[#182B33]/15 p-3 text-left space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#4B616A]">
-              Audio Levels
+              {t.audioLevels}
             </span>
             <button
               type="button"
@@ -65,7 +74,7 @@ export function PauseModal({
               }`}
               data-testid="pause-mute-toggle"
             >
-              {hud.muted ? 'Muted' : 'Mute All'}
+              {hud.muted ? t.muted : t.muteAll}
             </button>
           </div>
 
@@ -76,7 +85,7 @@ export function PauseModal({
                   <path d="M11 5L6 9H2v6h4l5 4V5z" />
                   <path d="M15.5 8.5a5 5 0 0 1 0 7" />
                 </svg>
-                <span>Sound Effects</span>
+                <span>{t.soundEffects}</span>
               </span>
               <span className="tabular-nums text-[11px] font-extrabold text-[#4B616A]" data-testid="sfx-volume-value">
                 {sfxPct}%
@@ -106,7 +115,7 @@ export function PauseModal({
                   <circle cx="6" cy="18" r="3" />
                   <circle cx="18" cy="16" r="3" />
                 </svg>
-                <span>Background Music</span>
+                <span>{t.backgroundMusic}</span>
               </span>
               <span className="tabular-nums text-[11px] font-extrabold text-[#4B616A]" data-testid="music-volume-value">
                 {musicPct}%
@@ -133,7 +142,7 @@ export function PauseModal({
         <div className="mt-2.5 rounded-lg bg-[#FFFFFF] border-2 border-[#182B33]/15 p-3 text-left space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#4B616A]">
-              Comfort
+              {t.comfort}
             </span>
             <button
               type="button"
@@ -146,7 +155,7 @@ export function PauseModal({
               }`}
               data-testid="screen-shake-toggle"
             >
-              {hud.screenShakeEnabled ? 'Shake On' : 'Shake Off'}
+              {hud.screenShakeEnabled ? t.shakeOn : t.shakeOff}
             </button>
           </div>
 
@@ -158,7 +167,7 @@ export function PauseModal({
                   <path d="M4 7l-2 5 2 5" />
                   <path d="M20 7l2 5-2 5" />
                 </svg>
-                <span>Screen Shake</span>
+                <span>{t.screenShake}</span>
               </span>
               <span className="tabular-nums text-[11px] font-extrabold text-[#4B616A]" data-testid="screen-shake-value">
                 {hud.screenShakeEnabled ? `${shakePct}%` : 'Off'}
@@ -179,7 +188,56 @@ export function PauseModal({
               }}
             />
           </label>
+
+          <div className="pt-1.5 border-t border-[#182B33]/10 flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#14252E]">{t.autoFire}</span>
+            <button
+              type="button"
+              onClick={onToggleAutoFire}
+              aria-pressed={hud.autoFire}
+              data-testid="autofire-toggle"
+              className={`text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded border cursor-pointer transition-colors ${
+                hud.autoFire
+                  ? 'bg-[#1C889C] text-[#FFFFFF] border-[#182B33]'
+                  : 'bg-[#EFECE3] text-[#4B616A] border-[#182B33]/25 hover:bg-[#E5E0D3]'
+              }`}
+            >
+              {hud.autoFire ? t.autoFireOn : t.autoFireOff}
+            </button>
+          </div>
+
+          <div className="pt-1.5 border-t border-[#182B33]/10 flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#14252E]">{t.language}</span>
+            <button
+              type="button"
+              onClick={onToggleLocale}
+              className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded border border-[#182B33]/25 bg-[#EFECE3] hover:bg-[#E5E0D3] text-[#14252E] cursor-pointer"
+            >
+              {hud.locale === 'en' ? 'EN → TR' : 'TR → EN'}
+            </button>
+          </div>
         </div>
+
+        {/* Active Captain's Blessings Build */}
+        {equippedBlessings.length > 0 && (
+          <div className="mt-2.5 rounded-lg bg-[#FFFFFF] border-2 border-[#182B33]/15 p-2.5 text-left">
+            <div className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#4B616A] mb-1.5">
+              {t.activeUpgrades}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {equippedBlessings.map((b) => (
+                <span
+                  key={b.id}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EFECE3] border border-[#182B33]/20 text-[10px] font-bold text-[#14252E] tabular-nums"
+                >
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: b.accent }} />
+                  <span>{hud.locale === 'tr' ? b.nameTr : b.name}</span>
+                  <span className="text-[#5A7078]">{hud.blessingRanks[b.id]}/{b.maxRank}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 flex flex-col gap-2">
           <button
@@ -187,21 +245,21 @@ export function PauseModal({
             onClick={onResume}
             className="w-full py-2.5 px-4 font-bold text-sm text-[#14252E] bg-[#F0B446] hover:bg-[#F7C563] rounded-lg border-2 border-[#182B33] shadow-[0_3px_0_#182B33] active:translate-y-0.5 transition-all cursor-pointer"
           >
-            Resume
+            {t.resume}
           </button>
           <button
             type="button"
             onClick={onRestart}
             className="w-full py-2 px-4 font-bold text-sm text-[#182B33] bg-[#FFFFFF] hover:bg-[#F6F5F0] rounded-lg border-2 border-[#182B33] cursor-pointer"
           >
-            Restart
+            {t.restart}
           </button>
           <button
             type="button"
             onClick={onTitle}
             className="w-full py-1.5 px-4 font-semibold text-sm text-[#4B616A] hover:text-[#14252E] rounded-lg cursor-pointer"
           >
-            Title Screen
+            {t.titleScreen}
           </button>
         </div>
       </div>
@@ -217,6 +275,7 @@ interface GameOverModalProps {
 }
 
 export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModalProps) {
+  const t = getTranslations(hud.locale);
   const grade = calculateRunGrade({
     wave: hud.wave,
     score: hud.score,
@@ -231,6 +290,11 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
         : grade === 'B'
           ? '#A3E635'
           : '#CBD5E1';
+  const nextGoal = getNextUnlockGoal({
+    bestScore: hud.bestScore,
+    bestWave: hud.bestWave,
+    unlockedMedals: hud.unlockedMedals,
+  });
 
   return (
     <div
@@ -240,7 +304,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
       aria-modal="true"
       aria-labelledby="gameover-title"
     >
-      <div className="w-full max-w-sm rounded-xl bg-[#EFECE3] text-[#182B33] border-[3px] border-[#182B33] shadow-[0_8px_0_#182B33] p-6 text-center">
+      <div className="w-full max-w-sm rounded-xl bg-[#EFECE3] text-[#182B33] border-[3px] border-[#182B33] shadow-[0_8px_0_#182B33] p-5 sm:p-6 text-center max-h-[94vh] overflow-y-auto">
         <div className="flex items-center justify-center gap-3">
           <div
             className="w-11 h-11 rounded-lg border-2 border-[#182B33] shadow-[0_2px_0_#182B33] flex items-center justify-center font-display text-2xl font-extrabold text-[#14252E]"
@@ -255,18 +319,19 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
               id="gameover-title"
               className="font-display text-3xl font-extrabold tracking-tight text-[#14252E] leading-none"
             >
-              Hull Lost
+              {t.hullLost}
             </h2>
             <p className="mt-1 text-[11px] font-bold tracking-wider uppercase text-[#B9382E] tabular-nums">
-              {hud.isNewBest ? 'New Best Score' : `${hud.worldName} · Wave ${hud.wave}`}
+              {hud.isNewBest ? t.newBestScore : `${hud.worldName} · ${t.wave} ${hud.wave}`}
+              {hud.runRank ? ` · #${hud.runRank} ${t.allTimeRank}` : ''}
             </p>
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-3 gap-2 text-center">
+        <div className="mt-4 grid grid-cols-3 gap-2 text-center">
           <div className="rounded-lg bg-[#FFFFFF] border-2 border-[#182B33]/15 py-2.5 px-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#5A7078]">
-              Score
+              {t.score}
             </div>
             <div className="mt-0.5 text-lg font-extrabold text-[#14252E] tabular-nums">
               {hud.score.toLocaleString()}
@@ -274,7 +339,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
           </div>
           <div className="rounded-lg bg-[#FFFFFF] border-2 border-[#182B33]/15 py-2.5 px-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#5A7078]">
-              Best
+              {t.best}
             </div>
             <div className="mt-0.5 text-lg font-extrabold text-[#14252E] tabular-nums">
               {hud.bestScore.toLocaleString()}
@@ -282,7 +347,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
           </div>
           <div className="rounded-lg bg-[#FFFFFF] border-2 border-[#182B33]/15 py-2.5 px-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#5A7078]">
-              Wave
+              {t.wave}
             </div>
             <div className="mt-0.5 text-lg font-extrabold text-[#14252E] tabular-nums">
               {hud.wave}
@@ -290,10 +355,10 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
           </div>
         </div>
 
-        <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
+        <div className="mt-2 grid grid-cols-3 gap-2 text-center">
           <div className="rounded-lg bg-[#FFFFFF]/75 border border-[#182B33]/15 py-1.5 px-2">
             <div className="text-[9px] font-bold uppercase tracking-wider text-[#5A7078]">
-              Max Combo
+              {t.maxCombo}
             </div>
             <div className="text-sm font-extrabold text-[#14252E] tabular-nums">
               {hud.maxCombo}x
@@ -301,7 +366,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
           </div>
           <div className="rounded-lg bg-[#FFFFFF]/75 border border-[#182B33]/15 py-1.5 px-2">
             <div className="text-[9px] font-bold uppercase tracking-wider text-[#5A7078]">
-              Dodges
+              {t.dodges}
             </div>
             <div className="text-sm font-extrabold text-[#14252E] tabular-nums">
               {hud.perfectDodges}
@@ -309,7 +374,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
           </div>
           <div className="rounded-lg bg-[#FFFFFF]/75 border border-[#182B33]/15 py-1.5 px-2">
             <div className="text-[9px] font-bold uppercase tracking-wider text-[#5A7078]">
-              Upgrades
+              {t.upgrades}
             </div>
             <div className="text-sm font-extrabold text-[#14252E] tabular-nums">
               {hud.totalBlessings}
@@ -317,11 +382,49 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
           </div>
         </div>
 
-        <div className="mt-3 text-xs font-semibold text-[#5A7078] tabular-nums">
-          {hud.enemiesDefeated} Cleared · {hud.beaconsCollected} Beacons · {hud.runTimeSec}s
+        {hud.newMedalsThisRun.length > 0 && (
+          <div className="mt-3 rounded-lg bg-[#0B2A35] border-2 border-[#182B33] p-2.5 text-left">
+            <div className="text-[9px] font-extrabold uppercase tracking-[0.14em] text-[#FDE047] mb-1">
+              {t.newMedals}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {hud.newMedalsThisRun.map((id) => {
+                const m = MEDAL_MAP[id];
+                if (!m) return null;
+                return (
+                  <span
+                    key={id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#124557] text-[10px] font-bold text-[#F6FBF9]"
+                  >
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: m.accent }} />
+                    {hud.locale === 'tr' ? m.nameTr : m.name}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {nextGoal && nextGoal.ratio > 0 && (
+          <div className="mt-2.5 rounded-lg bg-[#FFFFFF] border border-[#182B33]/15 px-3 py-2 text-left">
+            <div className="flex items-center justify-between text-[10px] font-bold text-[#4B616A]">
+              <span className="uppercase tracking-wider">{t.nextGoal}: {nextGoal.label}</span>
+              <span className="tabular-nums">{Math.round(nextGoal.ratio * 100)}%</span>
+            </div>
+            <div className="mt-1 w-full h-1.5 rounded-full bg-[#D9D4C7] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#F0B446]"
+                style={{ width: `${Math.round(nextGoal.ratio * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="mt-2.5 text-xs font-semibold text-[#5A7078] tabular-nums">
+          {hud.enemiesDefeated} {t.cleared} · {hud.beaconsCollected} {t.beacons} · {hud.runTimeSec}s
         </div>
 
-        <div className="mt-6 flex flex-col gap-2.5">
+        <div className="mt-5 flex flex-col gap-2.5">
           {hud.canReviveWithAd && onRevive && (
             <button
               type="button"
@@ -330,7 +433,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
               data-testid="rewarded-revive-btn"
               className="w-full py-2.5 px-4 font-bold text-sm text-[#FFFFFF] bg-[#1C889C] hover:bg-[#15748A] disabled:opacity-60 rounded-lg border-2 border-[#182B33] shadow-[0_3px_0_#182B33] active:translate-y-0.5 transition-all cursor-pointer"
             >
-              {hud.adBusy ? 'Loading Ad...' : 'Watch Ad · Revive (3 HP)'}
+              {hud.adBusy ? t.loadingAd : t.watchAdRevive}
             </button>
           )}
           <button
@@ -340,7 +443,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
             onClick={onRetry}
             className="w-full py-3 px-4 font-bold text-base text-[#14252E] bg-[#F0B446] hover:bg-[#F7C563] disabled:opacity-60 rounded-lg border-2 border-[#182B33] shadow-[0_3px_0_#182B33] active:translate-y-0.5 transition-all cursor-pointer"
           >
-            {hud.adBusy ? 'Please Wait...' : 'Play Again'}
+            {hud.adBusy ? t.pleaseWait : t.playAgain}
           </button>
           <button
             type="button"
@@ -348,7 +451,7 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
             onClick={onTitle}
             className="w-full py-2 px-4 font-semibold text-sm text-[#4B616A] hover:text-[#14252E] disabled:opacity-60 rounded-lg cursor-pointer"
           >
-            Title Screen
+            {t.titleScreen}
           </button>
         </div>
       </div>
