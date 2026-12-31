@@ -27,6 +27,13 @@ export interface Vec2 {
   y: number;
 }
 
+export interface Rescue {
+  survivor: Vec2;
+  dock: Vec2;
+  aboard: boolean;
+  remaining: number;
+}
+
 export type PowerUpKind = 'multishot' | 'shield' | 'speed';
 
 export interface Player {
@@ -295,6 +302,7 @@ export interface HudSnapshot {
   runTimeSec: number;
   enemiesDefeated: number;
   beaconsCollected: number;
+  rescues: number;
   propsTriggered: number;
   skiffsSunk: number;
   broadsidesFired: number;
@@ -346,6 +354,8 @@ export interface WorldState {
   runTimeSec: number;
   enemiesDefeated: number;
   beaconsCollected: number;
+  rescue: Rescue | null;
+  rescues: number;
   nextId: number;
   hitstopTimer: number;
   trauma: number;

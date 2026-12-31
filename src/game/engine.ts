@@ -19,7 +19,8 @@ import {
   parseCosmeticsJson,
   sanitizeCosmetics,
 } from './cosmetics';
-import { detectDefaultLocale, Locale, parseLocale } from './i18n';
+import { detectDefaultLocale, getTranslations, Locale, parseLocale } from './i18n';
+import { createRescue, stepRescue } from './rescue';
 import {
   canOfferRewardedRevive,
   mergeSaveData,
@@ -740,6 +741,7 @@ export class GameEngine {
     });
 
     this.pausedByPortal = false;
+    this.world.rescue = createRescue(this.world);
     this.portal.gameplayStart();
     this.sound.playStartBell();
     this.syncBodyDataset();
@@ -1130,6 +1132,8 @@ export class GameEngine {
     w.mines = [];
     w.seaProps = [];
     spawnSeaPropsForWave(w, w.waveConfig.isBossWave ? 2 : 3);
+    // Finishing a wave early never cuts short a rescue already in progress.
+    w.rescue ??= createRescue(w);
     if (this.blessingRanks.copper_plating > 0) {
       const shieldDur = 1.2 + this.blessingRanks.copper_plating * 1.1;
       w.player.shieldTimer = Math.max(w.player.shieldTimer, shieldDur);
@@ -1498,6 +1502,7 @@ export class GameEngine {
     this.updateEnemies(dt);
     this.updateHazards(dt);
     this.updatePickups(dt);
+    if (this.draftChoices.length === 0) this.updateRescue(dt);
 
     // Clear one-shot edges
     this.input.fireJustPressed = false;
@@ -3982,6 +3987,27 @@ export class GameEngine {
     }
   }
 
+  private updateRescue(dt: number): void {
+    const event = stepRescue(this.world, dt);
+    if (!event) return;
+    const { x, y } = this.world.player;
+    const t = getTranslations(this.locale);
+    if (event.kind === 'expired') {
+      this.spawnFloatText(x, y - 38, t.rescueExpired, '#FFE6BD', 1);
+    } else if (event.kind === 'aboard') {
+      this.sound.playBeacon(3);
+      this.spawnParticle(x, y, 0, 0, 18, 64, 0.45, '#FDBA74', 'ring', 0.9, 0);
+    } else {
+      this.addBroadsideCharge(20);
+      this.sound.playRepair();
+      this.spawnConfetti(x, y, 16);
+      this.spawnBurst(x, y, 12, '#6EE7B7', 55, 140, 4, 7, 0.3, 0.6, 'star');
+      const reward = event.repaired ? `+${event.points} · +1 ${t.hull}` : `+${event.points}`;
+      this.spawnFloatText(x, y - 68, `SOS · ${reward}`, '#A7F3D0', 1.16);
+      this.emitHud(true);
+    }
+  }
+
   private updatePickups(dt: number): void {
     const w = this.world;
     const p = w.player;
@@ -4197,6 +4223,7 @@ export class GameEngine {
       runTimeSec: Math.round(w.runTimeSec),
       enemiesDefeated: w.enemiesDefeated,
       beaconsCollected: w.beaconsCollected,
+      rescues: w.rescues,
       propsTriggered: this.propsTriggered,
       skiffsSunk: this.skiffsSunk,
       broadsidesFired: this.broadsidesFired,

@@ -67,6 +67,7 @@ export default function App() {
     runTimeSec: 0,
     enemiesDefeated: 0,
     beaconsCollected: 0,
+    rescues: 0,
     propsTriggered: 0,
     skiffsSunk: 0,
     broadsidesFired: 0,

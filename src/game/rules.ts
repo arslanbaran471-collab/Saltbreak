@@ -836,6 +836,8 @@ export function createWorld(bestScore = 0, bestWave = 1, startWave = 1): WorldSt
     runTimeSec: 0,
     enemiesDefeated: 0,
     beaconsCollected: 0,
+    rescue: null,
+    rescues: 0,
     nextId: 1,
     hitstopTimer: 0,
     trauma: 0,
@@ -1061,6 +1063,12 @@ export function spawnSeaPropsForWave(
       if (distanceSq(cx, cy, world.player.x, world.player.y) < minPlayerDist * minPlayerDist) {
         continue;
       }
+      // Keep replenished explosives away from both ends of an active rescue.
+      const mission = world.rescue;
+      if (mission && (distanceSq(cx, cy, mission.dock.x, mission.dock.y) < 90 ** 2 ||
+          (!mission.aboard && distanceSq(cx, cy, mission.survivor.x, mission.survivor.y) < 90 ** 2))) {
+        continue;
+      }
       let overlapsProp = false;
       for (const existing of world.seaProps) {
         if (distanceSq(cx, cy, existing.x, existing.y) < minPropDist * minPropDist) {
@@ -1076,7 +1084,7 @@ export function spawnSeaPropsForWave(
       }
     }
 
-    if (!placed && world.seaProps.length >= 2) continue;
+    if (!placed && (world.rescue || world.seaProps.length >= 2)) continue;
 
     const prop: SeaProp = {
       id: world.nextId++,

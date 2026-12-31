@@ -421,7 +421,8 @@ export function GameOverModal({ hud, onRetry, onRevive, onTitle }: GameOverModal
         )}
 
         <div className="mt-2.5 text-xs font-semibold text-[#5A7078] tabular-nums">
-          {hud.enemiesDefeated} {t.cleared} · {hud.beaconsCollected} {t.beacons} · {hud.runTimeSec}s
+          {hud.enemiesDefeated} {t.cleared} · {hud.beaconsCollected} {t.beacons}
+          {hud.rescues > 0 && ` · ${hud.rescues} ${t.rescues}`} · {hud.runTimeSec}s
         </div>
 
         <div className="mt-5 flex flex-col gap-2.5">

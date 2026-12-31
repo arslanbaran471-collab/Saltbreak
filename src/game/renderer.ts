@@ -8,6 +8,7 @@ import {
   getWakeOption,
 } from './cosmetics';
 import { GameEngine } from './engine';
+import { drawRescue, drawRescueLabel } from './rescueRenderer';
 import {
   computeScreenShakeMagnitude,
   ENEMY_SPECS,
@@ -940,6 +941,7 @@ export class HarborRenderer {
       ctx.restore();
     }
     this.drawPickups(ctx, w.pickups, w.worldId, w.time);
+    if (w.phase === 'playing' && w.rescue) drawRescue(ctx, w.rescue, w.player, w.time);
     this.drawEnemyTelegraphs(ctx, w.enemies, w.worldId);
     this.drawEnemies(ctx, w.enemies, w.worldId, w.time);
     this.drawProjectiles(ctx, w.projectiles);
@@ -1002,6 +1004,9 @@ export class HarborRenderer {
     // Off-screen threat arrows when zoomed in on portrait mobile/tablet
     if (w.phase === 'playing' && scaledW > cssWidth + 10) {
       this.drawOffscreenIndicators(ctx, w.enemies, w.worldId, offsetX, offsetY, scale, cssWidth, cssHeight, scaledH, w.time);
+    }
+    if (w.phase === 'playing' && w.rescue && !engine.draftChoices.length && w.player.hp > 0) {
+      drawRescueLabel(ctx, w.rescue, engine.locale, this.transform);
     }
   }
 

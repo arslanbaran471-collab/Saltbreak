@@ -56,6 +56,10 @@ export interface Translations {
   dodges: string;
   cleared: string;
   beacons: string;
+  rescues: string;
+  rescuePickup: string;
+  rescueDock: string;
+  rescueExpired: string;
   watchAdRevive: string;
   loadingAd: string;
   playAgain: string;
@@ -155,6 +159,10 @@ const EN: Translations = {
   dodges: 'Dodges',
   cleared: 'Cleared',
   beacons: 'Beacons',
+  rescues: 'Rescued',
+  rescuePickup: 'SOS · Pick up',
+  rescueDock: 'Reach port',
+  rescueExpired: 'Signal lost',
   watchAdRevive: 'Watch Ad · Revive (3 HP)',
   loadingAd: 'Loading Ad...',
   playAgain: 'Play Again',
@@ -254,6 +262,10 @@ const TR: Translations = {
   dodges: 'Sıyrılma',
   cleared: 'Batırılan',
   beacons: 'Fener',
+  rescues: 'Kurtarılan',
+  rescuePickup: 'SOS · Tekneye al',
+  rescueDock: 'Limana götür',
+  rescueExpired: 'Sinyal kesildi',
   watchAdRevive: 'Reklam İzle · Diril (3 Can)',
   loadingAd: 'Reklam Yükleniyor...',
   playAgain: 'Tekrar Oyna',
