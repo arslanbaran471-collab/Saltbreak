@@ -118,7 +118,9 @@ const FLOAT_TEXT_POOL_SIZE = 36;
 const AFTERIMAGE_POOL_SIZE = 10;
 const CONFETTI_COLORS = ['#F0B446', '#E65345', '#F6FBF9', '#34D399', '#38BDF8'];
 
-function wasBossUnlockText(wave: number, worldId: WorldId): string {
+const trWorld = {cove:'Korsan Koyu',swamp:'Bataklık',arctic:'Buz Denizi'};
+function wasBossUnlockText(wave: number, worldId: WorldId, locale: Locale): string {
+  if (locale==='tr') return wave===11 || wave===21 ? trWorld[worldId]+' açıldı!' : trWorld[worldId]+' · Dalga '+wave;
   if (wave === 11) return 'Bayou Swamp Unlocked!';
   if (wave === 21) return 'Antarctic Drift Unlocked!';
   return `${WORLD_NAMES[worldId]} · Wave ${wave}`;
@@ -675,7 +677,7 @@ export class GameEngine {
     this.world.phase = 'playing';
     this.world.waveBannerText = fresh.waveConfig.isBossWave && fresh.waveConfig.bossKind && isBossKind(fresh.waveConfig.bossKind)
       ? `BOSS: ${BOSS_NAMES[fresh.waveConfig.bossKind]}`
-      : `${WORLD_NAMES[fresh.worldId]} · Wave ${safeStart}`;
+      : this.locale==='tr' ? trWorld[fresh.worldId]+' · Dalga '+safeStart : `${WORLD_NAMES[fresh.worldId]} · Wave ${safeStart}`;
     this.world.waveBannerTimer = fresh.waveConfig.isBossWave ? 2.4 : 2.0;
     if (fresh.waveConfig.isBossWave) {
       this.world.spawnTimer = 0.2;
@@ -1142,10 +1144,10 @@ export class GameEngine {
       this.spawnParticle(w.player.x, w.player.y, 0, 0, 18, 66, 0.38, '#38BDF8', 'ring', 0.88, 0);
     }
     w.waveBannerText = w.waveConfig.isBossWave
-      ? `Boss Wave ${w.wave}!`
+      ? this.locale==='tr' ? 'Bölüm sonu · Dalga '+w.wave : `Boss Wave ${w.wave}!`
       : w.waveConfig.isMiniBossWave && w.waveConfig.miniBossName
         ? `MINI-BOSS: ${w.waveConfig.miniBossName}!`
-        : wasBossUnlockText(w.wave, w.worldId);
+        : wasBossUnlockText(w.wave, w.worldId,this.locale);
     w.waveBannerTimer = 2.2;
     this.checkMedals();
   }
@@ -2087,7 +2089,7 @@ export class GameEngine {
           const nextWorld = getWorldForWave(w.wave + 1);
           const healed = Math.min(w.player.maxHp - w.player.hp, 2);
           w.player.hp = Math.min(w.player.maxHp, w.player.hp + 2);
-          w.waveBannerText = `Entering ${WORLD_NAMES[nextWorld]}!`;
+          w.waveBannerText = this.locale==='tr' ? trWorld[nextWorld]+' rotasına giriyorsun!' : `Entering ${WORLD_NAMES[nextWorld]}!`;
           w.waveBannerTimer = 2.6;
           this.spawnConfetti(w.player.x, w.player.y, 46);
           this.spawnBurst(w.player.x, w.player.y, 18, '#FDE68A', 90, 290, 5, 9, 0.35, 0.72, 'star');
@@ -2099,7 +2101,7 @@ export class GameEngine {
             1.42
           );
         } else {
-          w.waveBannerText = `Wave ${w.wave} Clear!`;
+          w.waveBannerText = this.locale==='tr' ? w.wave+'. dalga tamamlandı!' : `Wave ${w.wave} Clear!`;
           w.waveBannerTimer = 1.65;
           this.spawnConfetti(w.player.x, w.player.y, 26);
           this.spawnFloatText(w.player.x, w.player.y - 36, `+${clearBonus} CLEAR ★`, '#FDE68A', 1.38);
@@ -2875,7 +2877,7 @@ export class GameEngine {
             e.stateTimer = spec.telegraphDuration;
             e.angle = Math.atan2(dy, dx);
             e.vx = e.vy = 0;
-            this.sound.playSquidCall(this.panAt(e.x));
+            this.sound.playSquidCall(this.panAt(e.x), w.worldId);
           }
         } else if (e.state === 'telegraph') {
           e.stateTimer -= dt;
@@ -3125,7 +3127,7 @@ export class GameEngine {
             const lungeSpeed = (isArctic ? 510 : 470) * Math.min(1.28, diff.speedMult);
             e.vx = e.chargeDirX * lungeSpeed;
             e.vy = e.chargeDirY * lungeSpeed;
-            this.sound.playLunge(this.panAt(e.x));
+            this.sound.playLunge(this.panAt(e.x),w.worldId);
             this.spawnBurst(
               e.x,
               e.y,
@@ -3192,7 +3194,7 @@ export class GameEngine {
             const lungeSpeed = (isSwamp ? 440 : 395) * Math.min(1.3, diff.speedMult);
             e.vx = e.chargeDirX * lungeSpeed;
             e.vy = e.chargeDirY * lungeSpeed;
-            this.sound.playLunge(this.panAt(e.x));
+            this.sound.playLunge(this.panAt(e.x),w.worldId);
             this.spawnBurst(e.x, e.y, 6, isSwamp ? '#BEF264' : '#E0F2FE', 40, 120, 3, 5.5, 0.16, 0.3, 'wake');
           }
         } else if (e.state === 'attack') {
@@ -4239,7 +4241,7 @@ export class GameEngine {
     return {
       phase: w.phase as GamePhase,
       worldId: w.worldId,
-      worldName: WORLD_NAMES[w.worldId],
+      worldName: this.locale === 'tr' ? trWorld[w.worldId] : WORLD_NAMES[w.worldId],
       score: Math.round(w.score),
       bestScore: Math.round(w.bestScore),
       bestWave: Math.round(w.bestWave),

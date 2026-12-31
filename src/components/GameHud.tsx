@@ -636,7 +636,7 @@ export function GameHud({
                 </div>
                 <div className="flex items-center gap-1.5 pl-0.5">
                   <span className="text-[9px] font-bold tracking-wider uppercase text-[#D8F3F0]/90 hud-text-shadow">
-                    Dash
+                    {t.dash}
                   </span>
                   <div className="w-16 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
                     <div
@@ -703,7 +703,7 @@ export function GameHud({
                 <div className="flex items-center gap-2 pl-0.5">
                   <div className="flex items-center gap-1">
                     <span className="text-[9px] font-bold tracking-wider uppercase text-[#D8F3F0]/90 hud-text-shadow">
-                      Dash
+                      {t.dash}
                     </span>
                     <div className="w-14 h-1.5 rounded-full bg-[#092834]/75 border border-[#162932] overflow-hidden">
                       <div
@@ -871,7 +871,7 @@ export function GameHud({
                 type="button"
                 tabIndex={-1}
                 data-testid="touch-dash-btn"
-                aria-label="Dash"
+                aria-label={t.dash}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
@@ -890,7 +890,7 @@ export function GameHud({
                     aria-hidden="true"
                   />
                 )}
-                <span className="relative z-10">Dash</span>
+                <span className="relative z-10">{t.dash}</span>
               </button>
             </div>
           )}

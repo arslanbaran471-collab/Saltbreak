@@ -8,7 +8,7 @@ const REEF = {
   arctic: { mantle: '#247BC5', fin: '#263F86', light: '#86EDFF', spots: '#D6FFFC' },
 };
 
-export function drawSquidWarning(ctx: CanvasRenderingContext2D, e: Enemy) {
+export function drawSquidWarning(ctx: CanvasRenderingContext2D, e: Enemy, world: WorldId) {
   const progress = 1 - e.stateTimer / ENEMY_SPECS.squid.telegraphDuration;
   ctx.save();
   ctx.translate(e.x, e.y);
@@ -22,10 +22,10 @@ export function drawSquidWarning(ctx: CanvasRenderingContext2D, e: Enemy) {
   ctx.lineWidth = 8;
   ctx.strokeStyle = 'rgba(154,24,65,0.26)';
   ctx.stroke();
-  ctx.setLineDash([7, 10]);
+  ctx.setLineDash(world === 'swamp' ? [2, 7] : world === 'arctic' ? [13, 5, 2, 5] : [7, 10]);
   ctx.lineDashOffset = -progress * 34;
   ctx.lineWidth = 2.2;
-  ctx.strokeStyle = progress > 0.76 ? '#FFF1D4' : '#FF96AC';
+  ctx.strokeStyle = progress > 0.76 ? '#FFF1D4' : REEF[world].spots;
   ctx.stroke();
   ctx.restore();
 }
@@ -77,6 +77,27 @@ export function drawReefSquid(ctx: CanvasRenderingContext2D, e: Enemy, world: Wo
     ctx.restore();
   }
 
+  // Venom sacs or a crown of ice behind the mantle.
+  if (world !== 'cove')
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.scale(1, side);
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = ready ? glow : light;
+        ctx.beginPath();
+        if (world === 'arctic') {
+          ctx.moveTo(-20 + i * 6, 5 + i * 3);
+          ctx.lineTo(-31 + i * 6, 10 + i * 5);
+          ctx.lineTo(-10 + i * 6, 9 + i * 3);
+        } else if (world === 'swamp') {
+          ctx.arc(-18 + i * 7, 9 + i * 3, (ready ? 6 : 4) + 0.65 * Math.sin(phase + i), 0, 2 * Math.PI);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   const shade = ctx.createRadialGradient(-8, -7, 1, -5, -4, 24);
   shade.addColorStop(0, light);
   shade.addColorStop(0.61, base);

@@ -119,6 +119,8 @@ export default function App() {
     window.addEventListener('resize', resize);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.target instanceof HTMLButtonElement && ['Enter','Space'].includes(e.code))
+        || e.target instanceof HTMLInputElement) return;
       const code = e.code;
       const phase = engine.world.phase;
 
@@ -199,6 +201,8 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if ((e.target instanceof HTMLButtonElement && ['Enter','Space'].includes(e.code))
+        || e.target instanceof HTMLInputElement) return;
       const code = e.code;
       if (code === 'KeyW' || code === 'ArrowUp') engine.input.up = false;
       if (code === 'KeyS' || code === 'ArrowDown') engine.input.down = false;
@@ -322,7 +326,7 @@ export default function App() {
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       engine.step(rawDt);
-      renderer.render(ctx, engine, cssWidth, cssHeight);
+      if (engine.world.phase !== 'title') renderer.render(ctx, engine, cssWidth, cssHeight);
       if (!firstFrameNotified) {
         firstFrameNotified = true;
         engine.portal.firstFrameReady();
@@ -449,6 +453,7 @@ export default function App() {
 
   return (
     <main
+      lang={hud.locale}
       className={`fixed inset-0 overflow-hidden ${
         hud.worldId === 'arctic'
           ? 'bg-[#0A2E4D]'
@@ -491,6 +496,9 @@ export default function App() {
 
       {hud.phase === 'title' && (
         <TitleOverlay
+          muted={hud.muted}
+          cosmetics={cosmetics}
+          onMute={handleToggleMute}
           worldId={hud.worldId}
           locale={hud.locale}
           bestScore={hud.bestScore}
@@ -499,11 +507,13 @@ export default function App() {
           onSelectWorld={handleSelectWorld}
           onToggleLocale={handleToggleLocale}
           onOpenCosmetics={() => {
+            engineRef.current?.sound.playMenuFoley(false);
             if (engineRef.current) setCosmetics({ ...engineRef.current.cosmetics });
             setLogOpen(false);
             setCosmeticsOpen(true);
           }}
           onOpenLog={() => {
+            engineRef.current?.sound.playMenuFoley(true);
             setCosmeticsOpen(false);
             setLogOpen(true);
           }}

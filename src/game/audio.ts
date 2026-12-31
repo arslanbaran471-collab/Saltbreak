@@ -567,6 +567,22 @@ export class SoundEffects {
   }
 
   /** Subtle carved-wood / brass click for UI toggles & world selection */
+  playMenuFoley(page: boolean): void {
+    this.unlock();
+    if (!this.ctx || !this.getOutput()) return;
+    const now = this.ctx.currentTime;
+    if (page) {
+      this.playNoiseBurst(now, .19, 'bandpass', 800, 5200, .85, .085, .035, -.26);
+      this.playNoiseBurst(now+.09, .16, 'highpass', 4300, 1100, .65, .047, .025, .26);
+    } else {
+      for (const offset of [0,.088]) {
+        const f = offset ? 345 : 255;
+        this.playTone('sine', f, f*.52, now+offset, .13, .11, {wet:.15});
+        this.playNoiseBurst(now+offset, .063, 'bandpass', 1900, 390, 1, .09, .002, .15);
+      }
+    }
+  }
+
   playUiClick(accent = false): void {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
@@ -926,10 +942,17 @@ export class SoundEffects {
 
   /** Visceral crocodile jaw snap: wet chomp + sharp bone click + murky splash */
   // Creature cues use the existing SFX bus, including its mute, pan and reverb.
-  playSquidCall(pan = 0): void {
+  playSquidCall(pan = 0, world: WorldId = 'cove'): void {
     if (!this.ctx || !this.getOutput()) return;
     const t = this.ctx.currentTime;
-    const pitch = this.pitchJitter(125, 0.06);
+    const pitch = this.pitchJitter(world==='arctic' ? 260 : world==='swamp' ? 83 : 125, .06);
+    if (world === 'swamp') {
+      for (let i=0; i<4; i++) this.playNoiseBurst(t+i*.098,.12,'bandpass',370,1150,4,.11,.012,pan);
+    } else if (world === 'arctic') {
+      for (const f of [1480,2310]) this.playTone('sine',f,f*.88,t,.48,.038,{wet:.44,pan});
+    } else {
+      this.playTone('sine',88,43,t,.46,.12,{attack:.025,pan});
+    }
     this.playNoiseBurst(t, 0.64, 'bandpass', 260, 1250, 2.1, 0.17, 0.09, pan, 0.32);
     this.playTone('triangle', pitch, pitch * 2.35, t, 0.57, 0.105, { attack: 0.12, pan, wet: 0.32 });
     this.playTone('sine', pitch * 2.1, pitch * 0.6, t + 0.34, 0.42, 0.11, { attack: 0.045, pan });
@@ -1092,10 +1115,19 @@ export class SoundEffects {
   }
 
   /** Aggressive snap-lunge bow thump + water hiss for raiders and crocodiles */
-  playLunge(pan = 0): void {
+  playLunge(pan = 0, world: WorldId = 'cove'): void {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
+    if (world === 'swamp') {
+      this.playNoiseBurst(now+.07,.085,'lowpass',2800,310,.9,.14,.002,pan);
+      this.playTone('triangle',165,49,now+.075,.15,.105,{pan});
+    } else if (world === 'arctic') {
+      this.playNoiseBurst(now,.29,'highpass',1500,4800,.72,.06,.04,pan,.32);
+      this.playTone('sine',890,360,now,.24,.05,{pan,wet:.24});
+    } else {
+      this.playNoiseBurst(now,.065,'bandpass',1800,430,1.4,.08,.002,pan);
+    }
     this.playTone('triangle', 200, 74, now, 0.11, 0.082, { attack: 0.004, pan, wet: 0.18 });
     this.playNoiseBurst(now, 0.18, 'bandpass', 540, 1650, 1.65, 0.098, 0.009, pan, 0.24);
   }

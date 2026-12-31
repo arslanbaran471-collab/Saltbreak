@@ -1,3 +1,4 @@
+import { drawRaider } from './raiders';
 import {
   BoatCosmetics,
   DEFAULT_COSMETICS,
@@ -1378,7 +1379,7 @@ export class HarborRenderer {
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.kind === 'squid' && e.state === 'telegraph') {
-        drawSquidWarning(ctx, e);
+        drawSquidWarning(ctx, e, worldId);
       } else if ((e.kind === 'rammer' || isBossKind(e.kind)) && e.state === 'telegraph') {
         ctx.save();
         const len = isBossKind(e.kind) ? 380 : 300;
@@ -1909,7 +1910,9 @@ export class HarborRenderer {
 
       ctx.rotate(e.angle);
 
-      if (e.kind === 'squid') {
+      if (drawRaider(ctx,e,worldId,flash)) {
+        // The vector models below remain available while the atlas loads.
+      } else if (e.kind === 'squid') {
         drawReefSquid(ctx, e, worldId, flash);
       } else if (e.kind === 'loot_skiff') {
         this.drawLootSkiff(ctx, e, flash, time);
