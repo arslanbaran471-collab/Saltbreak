@@ -65,6 +65,8 @@ import {
   spawnEnemy,
   spawnPickup,
   spawnSeaPropsForWave,
+  SQUID_FAN,
+  SQUID_RANGE,
   tickPlayerPowerUps,
   WORLD_NAMES,
 } from './rules';
@@ -2854,7 +2856,57 @@ export class GameEngine {
         }
       }
 
-      if (e.kind === 'corsair') {
+      if (e.kind === 'squid') {
+        // Orbit at mid-range, lock the fan, then jet backwards after firing.
+        // The aim stays fixed through the warning, even if the player dashes.
+        if (e.state === 'active') {
+          const pull = clamp((dist - 285) / 90, -1, 1);
+          const strafe = Math.sin(e.bobPhase * 0.65) * 0.65;
+          const speed = spec.speed * w.waveConfig.speedMult;
+          const ease = 1 - Math.exp(-6 * dt);
+          e.vx += ((dirX * pull - dirY * strafe) * speed + sepX - e.vx) * ease;
+          e.vy += ((dirY * pull + dirX * strafe) * speed + sepY - e.vy) * ease;
+          e.angle = angleLerp(e.angle, Math.atan2(dy, dx), ease);
+          e.cooldownTimer -= dt;
+          if (e.cooldownTimer <= 0 && dist < SQUID_RANGE && dist > 165 &&
+              countActiveAttackTokens(w.enemies) < tokenBudget) {
+            e.hasToken = true;
+            e.state = 'telegraph';
+            e.stateTimer = spec.telegraphDuration;
+            e.angle = Math.atan2(dy, dx);
+            e.vx = e.vy = 0;
+            this.sound.playSquidCall(this.panAt(e.x));
+          }
+        } else if (e.state === 'telegraph') {
+          e.stateTimer -= dt;
+          e.vx = e.vy = 0;
+          if (e.stateTimer <= 0) {
+            const speed = Math.min(360, 245 * diff.projectileSpeedMult);
+            for (const offset of SQUID_FAN) {
+              const a = e.angle + offset;
+              w.projectiles.push(createEnemyProjectile(
+                w.nextId++, e.x + Math.cos(a) * 25, e.y + Math.sin(a) * 25,
+                a, speed, isSwamp, 7, (SQUID_RANGE - 25) / speed, isArctic
+              ));
+            }
+            e.state = 'recover';
+            e.stateTimer = 0.58;
+            e.hasToken = false;
+            e.vx = -Math.cos(e.angle) * 225;
+            e.vy = -Math.sin(e.angle) * 225;
+            this.spawnBurst(e.x, e.y, 9, '#D1FAFF', 40, 140, 2, 5, 0.15, 0.36, 'bubble');
+            this.sound.playInkJet(this.panAt(e.x));
+          }
+        } else if (e.state === 'recover') {
+          e.vx *= Math.exp(-5 * dt);
+          e.vy *= Math.exp(-5 * dt);
+          e.stateTimer -= dt;
+          if (e.stateTimer <= 0) {
+            e.state = 'active';
+            e.cooldownTimer = spec.attackCooldown * diff.cooldownMult;
+          }
+        }
+      } else if (e.kind === 'corsair') {
         // Pirate Cove exclusive: agile Twin-Flintlock Brig firing parallel twin shots!
         if (e.state === 'active') {
           const strafeSign = e.id % 2 === 0 ? 1 : -1;
@@ -3061,6 +3113,7 @@ export class GameEngine {
             e.angle = Math.atan2(dirY, dirX);
             e.vx *= 0.22;
             e.vy *= 0.22;
+            this.sound.playPredatorWarning(w.worldId, this.panAt(e.x));
           }
         } else if (e.state === 'telegraph') {
           e.vx *= Math.exp(-9 * dt);
@@ -3995,10 +4048,11 @@ export class GameEngine {
     if (event.kind === 'expired') {
       this.spawnFloatText(x, y - 38, t.rescueExpired, '#FFE6BD', 1);
     } else if (event.kind === 'aboard') {
-      this.sound.playBeacon(3);
+      this.sound.playBoarding(this.panAt(x));
       this.spawnParticle(x, y, 0, 0, 18, 64, 0.45, '#FDBA74', 'ring', 0.9, 0);
     } else {
       this.addBroadsideCharge(20);
+      this.sound.playMooring(this.panAt(x));
       this.sound.playRepair();
       this.spawnConfetti(x, y, 16);
       this.spawnBurst(x, y, 12, '#6EE7B7', 55, 140, 4, 7, 0.3, 0.6, 'star');

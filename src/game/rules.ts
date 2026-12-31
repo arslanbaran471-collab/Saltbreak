@@ -218,6 +218,10 @@ export function applyFreezeToEnemy(enemy: Enemy, duration: number): boolean {
   return true;
 }
 
+// The inside pair leaves a navigable channel at the squid's preferred range.
+export const SQUID_FAN = [-0.52, -0.18, 0.18, 0.52] as const;
+export const SQUID_RANGE = 420;
+
 export const ENEMY_SPECS: Record<
   EnemyKind,
   {
@@ -276,6 +280,14 @@ export const ENEMY_SPECS: Record<
     score: 205,
     telegraphDuration: 0.54,
     attackCooldown: 1.85,
+  },
+  squid: {
+    radius: 25,
+    hp: 6,
+    speed: 113,
+    score: 325,
+    telegraphDuration: 0.95,
+    attackCooldown: 2.6,
   },
   viper: {
     radius: 16,
@@ -667,6 +679,11 @@ export function buildSpawnQueue(config: WaveConfig): EnemyKind[] {
       m--;
     }
   }
+  // Trade one early raider for a reef squid without adding to the wave budget.
+  if (config.wave >= 2 && !config.isMiniBossWave) {
+    const slot = queue.indexOf('drifter', 1);
+    if (slot !== -1) queue[slot] = 'squid';
+  }
   return queue;
 }
 
@@ -919,7 +936,7 @@ export function spawnEnemy(
     maxHp: hpScaled,
     state: 'active',
     stateTimer: 0,
-    cooldownTimer: boss
+    cooldownTimer: kind === 'squid' ? 1.1 : boss
       ? 1.35
       : kind === 'mortar'
         ? 1.15 + rand() * 0.85

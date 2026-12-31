@@ -9,6 +9,7 @@ import {
 } from './cosmetics';
 import { GameEngine } from './engine';
 import { drawRescue, drawRescueLabel } from './rescueRenderer';
+import { drawReefSquid, drawSquidWarning } from './squidRenderer';
 import {
   computeScreenShakeMagnitude,
   ENEMY_SPECS,
@@ -56,9 +57,9 @@ export function drawBoatHullAndRig(
   ctx.fillStyle = flash ? '#FFFFFF' : hull.outline;
   ctx.beginPath();
   ctx.moveTo(26, 0);
-  ctx.quadraticCurveTo(8, 16, -18, 13.5);
-  ctx.lineTo(-22, -13.5);
-  ctx.quadraticCurveTo(8, -16, 26, 0);
+  ctx.quadraticCurveTo(7, 18, -18, 14);
+  ctx.quadraticCurveTo(-25, 0, -18, -14);
+  ctx.quadraticCurveTo(7, -18, 26, 0);
   ctx.closePath();
   ctx.fill();
 
@@ -66,9 +67,9 @@ export function drawBoatHullAndRig(
   ctx.fillStyle = flash ? '#FFFFFF' : hull.gunwale;
   ctx.beginPath();
   ctx.moveTo(22, 0);
-  ctx.quadraticCurveTo(7, 12.6, -16, 10.6);
-  ctx.lineTo(-19, -10.6);
-  ctx.quadraticCurveTo(7, -12.6, 22, 0);
+  ctx.quadraticCurveTo(7, 14, -16, 11.5);
+  ctx.quadraticCurveTo(-22, 0, -16, -11.5);
+  ctx.quadraticCurveTo(7, -14, 22, 0);
   ctx.closePath();
   ctx.fill();
 
@@ -83,6 +84,30 @@ export function drawBoatHullAndRig(
   ctx.fill();
 
   if (!flash) {
+    // Bronze rails, corner lanterns and stays tied to the bowsprit.
+    ctx.save();
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(-17, side * 10.5);
+      ctx.quadraticCurveTo(4, side * 13, 22, 0);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = side < 0 ? trim.highlight : trim.metal;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-17, side * 9);
+      ctx.lineTo(-12, side * 19);
+      ctx.lineTo(26, 0);
+      ctx.strokeStyle = hull.outline;
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-16, side * 9, 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = trim.highlight;
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+
     // Subtle deck plank center seam
     ctx.strokeStyle = hull.outline;
     ctx.globalAlpha = 0.28;
@@ -94,16 +119,29 @@ export function drawBoatHullAndRig(
     ctx.globalAlpha = 1;
 
     // Billowed mainsail with chosen emblem
-    const billow = 7 + Math.sin(time * 5.2) * 1.4;
-    ctx.fillStyle = sail.base;
+    ctx.save();
+    ctx.translate(-16, 0);
+    const billow = 9 + Math.sin(time * 5.2) * 1.6;
+    const canvasShade = ctx.createLinearGradient(0, -18, 0, 18);
+    canvasShade.addColorStop(0, sail.stripe);
+    canvasShade.addColorStop(0.15, sail.base);
+    canvasShade.addColorStop(0.8, sail.base);
+    canvasShade.addColorStop(1, sail.stripe);
+    ctx.fillStyle = canvasShade;
     ctx.beginPath();
-    ctx.moveTo(3, -15);
-    ctx.quadraticCurveTo(3 + billow + 8, 0, 3, 15);
-    ctx.quadraticCurveTo(2, 0, 3, -15);
+    ctx.moveTo(3, -19);
+    ctx.quadraticCurveTo(13 + billow, 0, 3, 19);
+    ctx.quadraticCurveTo(-3, 0, 3, -19);
     ctx.closePath();
     ctx.fill();
     ctx.strokeStyle = sail.id === 'skull' || sail.id === 'bayou' || sail.id === 'aurora' ? sail.stripe : '#1A120B';
     ctx.lineWidth = 1.7;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.62)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(4, -14);
+    ctx.quadraticCurveTo(9 + billow * 0.65, 0, 4, 14);
     ctx.stroke();
 
     if (sail.emblem === 'stripe') {
@@ -146,15 +184,22 @@ export function drawBoatHullAndRig(
       ctx.fill();
     }
 
-    // Animated fluttering stern pennant
+    ctx.restore();
+
+    // Animated forked stern pennant
     const wave = Math.sin(time * 13) * 2.5;
     ctx.fillStyle = pennant.color;
     ctx.beginPath();
-    ctx.moveTo(-18, -2.5);
-    ctx.quadraticCurveTo(-25, -4 + wave, -32, wave * 1.15);
-    ctx.quadraticCurveTo(-25, 3.5 + wave, -18, 2.5);
+    ctx.moveTo(-18, -4);
+    ctx.quadraticCurveTo(-26, -6 + wave, -35, -4 - wave);
+    ctx.lineTo(-30, -wave);
+    ctx.lineTo(-35, 4 - wave);
+    ctx.quadraticCurveTo(-26, 3 + wave, -18, 4);
     ctx.closePath();
     ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = hull.outline;
+    ctx.stroke();
   }
 
   // Mint tailwind speed ribbons when Speed Boost is active
@@ -1332,7 +1377,9 @@ export class HarborRenderer {
     const isArctic = worldId === 'arctic';
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
-      if ((e.kind === 'rammer' || isBossKind(e.kind)) && e.state === 'telegraph') {
+      if (e.kind === 'squid' && e.state === 'telegraph') {
+        drawSquidWarning(ctx, e);
+      } else if ((e.kind === 'rammer' || isBossKind(e.kind)) && e.state === 'telegraph') {
         ctx.save();
         const len = isBossKind(e.kind) ? 380 : 300;
         const ex = e.x + e.chargeDirX * len;
@@ -1862,7 +1909,9 @@ export class HarborRenderer {
 
       ctx.rotate(e.angle);
 
-      if (e.kind === 'loot_skiff') {
+      if (e.kind === 'squid') {
+        drawReefSquid(ctx, e, worldId, flash);
+      } else if (e.kind === 'loot_skiff') {
         this.drawLootSkiff(ctx, e, flash, time);
       } else if (e.kind === 'boss_galleon') {
         this.drawBossGalleon(ctx, e, flash, time);

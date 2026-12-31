@@ -32,6 +32,7 @@ export class SoundEffects {
   private lastHitAt = -10;
   private lastEnemyShotAt = -10;
   private lastPreviewAt = -10;
+  private lastPredatorAt = -10;
 
   isMuted(): boolean {
     return this.muted;
@@ -924,6 +925,62 @@ export class SoundEffects {
   }
 
   /** Visceral crocodile jaw snap: wet chomp + sharp bone click + murky splash */
+  // Creature cues use the existing SFX bus, including its mute, pan and reverb.
+  playSquidCall(pan = 0): void {
+    if (!this.ctx || !this.getOutput()) return;
+    const t = this.ctx.currentTime;
+    const pitch = this.pitchJitter(125, 0.06);
+    this.playNoiseBurst(t, 0.64, 'bandpass', 260, 1250, 2.1, 0.17, 0.09, pan, 0.32);
+    this.playTone('triangle', pitch, pitch * 2.35, t, 0.57, 0.105, { attack: 0.12, pan, wet: 0.32 });
+    this.playTone('sine', pitch * 2.1, pitch * 0.6, t + 0.34, 0.42, 0.11, { attack: 0.045, pan });
+    for (let i = 0; i < 3; i++) {
+      this.playNoiseBurst(t + 0.56 + i * 0.09, 0.09, 'bandpass', 1580, 510, 3, 0.12, 0.003, pan);
+    }
+  }
+
+  playInkJet(pan = 0): void {
+    if (!this.ctx || !this.getOutput()) return;
+    const t = this.ctx.currentTime;
+    this.playTone('sine', 210, 48, t, 0.22, 0.17, { pan });
+    this.playNoiseBurst(t, 0.33, 'lowpass', 3600, 180, 0.8, 0.19, 0.004, pan);
+    for (let i = 0; i < 4; i++) {
+      const pitch = this.pitchJitter(570, 0.32);
+      this.playTone('sine', pitch, pitch * 2, t + 0.025 * i, 0.068, 0.05, { pan });
+    }
+  }
+
+  playPredatorWarning(world: WorldId, pan = 0): void {
+    if (!this.ctx || !this.getOutput()) return;
+    const t = this.ctx.currentTime;
+    if (t - this.lastPredatorAt < 0.18) return;
+    this.lastPredatorAt = t;
+    if (world === 'swamp') {
+      this.playNoiseBurst(t, 0.2, 'bandpass', 1900, 4900, 3, 0.15, 0.035, pan);
+    } else if (world === 'arctic') {
+      this.playTone('sine', 540, 1680, t, 0.16, 0.072, { attack: 0.03, pan, wet: 0.24 });
+    } else {
+      this.playNoiseBurst(t, 0.21, 'bandpass', 170, 810, 1.3, 0.19, 0.06, pan);
+      this.playTone('triangle', 105, 55, t, 0.19, 0.095, { pan });
+    }
+  }
+
+  playBoarding(pan = 0): void {
+    if (!this.ctx || !this.getOutput()) return;
+    const t = this.ctx.currentTime;
+    this.playNoiseBurst(t, 0.26, 'bandpass', 850, 3250, 0.65, 0.15, 0.016, pan);
+    this.playTone('sine', 350, 870, t + 0.05, 0.14, 0.09, { pan });
+    this.playTone('sine', 525, 1350, t + 0.14, 0.11, 0.055, { pan });
+  }
+
+  playMooring(pan = 0): void {
+    if (!this.ctx || !this.getOutput()) return;
+    const t = this.ctx.currentTime;
+    for (const delay of [0, 0.115]) {
+      this.playNoiseBurst(t + delay, 0.09, 'bandpass', 850, 320, 2.4, 0.2, 0.002, pan);
+      this.playTone('triangle', 165 - delay * 300, 75, t + delay, 0.13, 0.115, { pan });
+    }
+  }
+
   playBite(): void {
     const out = this.getOutput();
     if (!out || !this.ctx) return;
